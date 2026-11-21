@@ -16,7 +16,10 @@
 
 package dev.patrickgold.florisboard.app.settings.typing
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.LibraryBooks
@@ -24,14 +27,19 @@ import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.SpaceBar
 import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.vectorResource
@@ -55,6 +63,7 @@ import dev.patrickgold.jetpref.datastore.ui.SwitchPreference
 import dev.patrickgold.jetpref.material.ui.JetPrefAlertDialog
 import org.florisboard.lib.android.AndroidVersion
 import org.florisboard.lib.compose.stringRes
+import org.florisboard.lib.spatial.TouchModel
 
 @OptIn(ExperimentalJetPrefDatastoreUi::class)
 @Composable
@@ -149,17 +158,29 @@ fun TypingScreen() = FlorisScreen {
 
         if (showResetLearned) {
             JetPrefAlertDialog(
-                title = stringRes(R.string.action__reset_confirm_title),
-                confirmLabel = stringRes(R.string.action__yes),
-                dismissLabel = stringRes(R.string.action__no),
+                title = stringRes(R.string.pref__spatial__learned_data__label),
+                confirmLabel = stringRes(R.string.action__ok),
+                onConfirm = { showResetLearned = false },
                 onDismiss = { showResetLearned = false },
-                onConfirm = {
+                neutralLabel = stringRes(R.string.action__delete),
+                onNeutral = {
                     nlpManager.spatial.resetLearned(words = true, touch = true)
                     learnedVersion++
                     showResetLearned = false
                 },
             ) {
-                Text(stringRes(R.string.pref__spatial__learned_data__reset_message))
+                Column {
+                    val snapshot = remember(learnedVersion) { nlpManager.spatial.touchSnapshot() }
+                    if (snapshot != null && snapshot.second.isNotEmpty()) {
+                        TouchMap(rows = snapshot.first, keys = snapshot.second)
+                        Text(
+                            modifier = Modifier.padding(top = 8.dp, bottom = 12.dp),
+                            text = stringRes(R.string.pref__spatial__learned_data__map_caption),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Text(stringRes(R.string.pref__spatial__learned_data__reset_message))
+                }
             }
         }
 
@@ -242,3 +263,48 @@ fun TypingScreen() = FlorisScreen {
         }
     }
 }
+
+/**
+ * Draws the letter keys of a layout and, on each key the keyboard has learned from, an ellipse showing where the
+ * user's taps tend to land (its centre) and how scattered they are (its size, one standard deviation).
+ */
+@Composable
+private fun TouchMap(rows: List<String>, keys: Map<Char, Pair<Float, TouchModel.KeyParams>>) {
+    val outline = MaterialTheme.colorScheme.outlineVariant
+    val accent = MaterialTheme.colorScheme.primary
+    val columns = rows.maxOf { it.length }.coerceAtLeast(1)
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(columns / (rows.size * 1.35f)),
+    ) {
+        val keyWidth = size.width / columns
+        val keyHeight = size.height / rows.size
+        for ((r, row) in rows.withIndex()) {
+            val inset = (columns - row.length) * keyWidth / 2f
+            for ((c, char) in row.withIndex()) {
+                val left = inset + c * keyWidth
+                val top = r * keyHeight
+                drawRoundRect(
+                    color = outline,
+                    topLeft = Offset(left + 2f, top + 2f),
+                    size = Size(keyWidth - 4f, keyHeight - 4f),
+                    cornerRadius = CornerRadius(6f, 6f),
+                    style = Stroke(width = 1.5f),
+                )
+                val (samples, params) = keys[char] ?: continue
+                val cx = left + keyWidth * (0.5f + params.meanX)
+                val cy = top + keyHeight * (0.5f + params.meanY)
+                // Keys with only a few taps are drawn fainter: their fit still leans on the average.
+                val alpha = (0.15f + samples / 200f).coerceAtMost(0.55f)
+                drawOval(
+                    color = accent.copy(alpha = alpha),
+                    topLeft = Offset(cx - params.sdX * keyWidth, cy - params.sdY * keyHeight),
+                    size = Size(2f * params.sdX * keyWidth, 2f * params.sdY * keyHeight),
+                )
+                drawCircle(color = accent, radius = 3f, center = Offset(cx, cy))
+            }
+        }
+    }
+}
+

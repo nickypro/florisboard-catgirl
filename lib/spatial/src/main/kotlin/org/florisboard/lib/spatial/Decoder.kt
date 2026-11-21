@@ -275,7 +275,6 @@ class Decoder(
         while (splitCounts.size > tapCount + 1) splitCounts.removeAt(splitCounts.size - 1)
         val keepSplits = if (splitCounts.isEmpty()) 0 else splitCounts.last()
         while (splits.size > keepSplits) splits.removeAt(splits.size - 1)
-        if (tapCount == 0 && taps.isEmpty() && snapshots.size == 1 && false) snapshots.clear()
     }
 
     /** Cost of reading [tap] as each key, relative to the key it fits best. */

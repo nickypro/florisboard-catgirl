@@ -141,6 +141,24 @@ class SpatialAutocorrect(context: Context) {
         return e
     }
 
+    /**
+     * Runs [block], and if it throws, logs the error, forgets the current word's taps and returns [fallback].
+     * Autocorrect is a convenience; a fault in it must leave a keyboard that still types.
+     */
+    private inline fun <T> guarded(fallback: T, block: () -> T): T {
+        return try {
+            block()
+        } catch (e: Exception) {
+            flogError { "Spatial autocorrect failed, input left as typed: ${e.stackTraceToString()}" }
+            try {
+                resetTrace()
+                revertible = null
+            } catch (_: Exception) {
+            }
+            fallback
+        }
+    }
+
     // --- Tap bookkeeping (main thread) ---
 
     /**
@@ -286,6 +304,10 @@ class SpatialAutocorrect(context: Context) {
 
     /** Candidates for the suggestion strip. May be called from any thread. */
     fun suggest(content: EditorContent, maxCandidateCount: Int): List<SuggestionCandidate> {
+        return guarded(emptyList()) { suggestUnguarded(content, maxCandidateCount) }
+    }
+
+    private fun suggestUnguarded(content: EditorContent, maxCandidateCount: Int): List<SuggestionCandidate> {
         ensureLoaded()
         val e = configured() ?: return emptyList()
         if (!isUsable()) return emptyList()
@@ -367,6 +389,10 @@ class SpatialAutocorrect(context: Context) {
      * @param revertible Whether a following backspace should be able to undo the correction.
      */
     fun onWordFinished(content: EditorContent, revertible: Boolean): SuggestionCandidate? {
+        return guarded(null) { onWordFinishedUnguarded(content, revertible) }
+    }
+
+    private fun onWordFinishedUnguarded(content: EditorContent, revertible: Boolean): SuggestionCandidate? {
         this.revertible = null
         val word = content.composingText
         val e = configured()
@@ -407,6 +433,10 @@ class SpatialAutocorrect(context: Context) {
      * tells the engine not to make that correction again. Otherwise returns null and the backspace proceeds.
      */
     fun takeRevert(content: EditorContent): Revert? {
+        return guarded(null) { takeRevertUnguarded(content) }
+    }
+
+    private fun takeRevertUnguarded(content: EditorContent): Revert? {
         val r = revertible ?: return null
         revertible = null
         val selection = content.selection
@@ -424,6 +454,10 @@ class SpatialAutocorrect(context: Context) {
 
     /** Called when the user taps a candidate in the suggestion strip, before it is committed. */
     fun onCandidatePicked(candidate: SuggestionCandidate, content: EditorContent) {
+        guarded(Unit) { onCandidatePickedUnguarded(candidate, content) }
+    }
+
+    private fun onCandidatePickedUnguarded(candidate: SuggestionCandidate, content: EditorContent) {
         revertible = null
         val e = configured()
         val word = content.composingText
@@ -454,6 +488,10 @@ class SpatialAutocorrect(context: Context) {
 
     /** Whether [word] is known, and if not, what it might have been. Null while the model is not loaded. */
     fun spell(word: String, textBefore: String, maxSuggestions: Int): Pair<Boolean, List<String>>? {
+        return guarded(null) { spellUnguarded(word, textBefore, maxSuggestions) }
+    }
+
+    private fun spellUnguarded(word: String, textBefore: String, maxSuggestions: Int): Pair<Boolean, List<String>>? {
         ensureLoaded()
         val e = configured() ?: return null
         // No touch positions here: place every letter at the centre of its key, which makes the touch model act
@@ -478,10 +516,13 @@ class SpatialAutocorrect(context: Context) {
 
     fun stats(): EngineStats? = engine?.stats()
 
-    /** The fitted touch distributions for the layout last typed on, for the settings screen. */
-    fun touchSnapshot(): Map<Char, Pair<Float, TouchModel.KeyParams>> {
-        val id = lastLayout?.profileId ?: return emptyMap()
-        return engine?.touchSnapshot(id) ?: emptyMap()
+    /**
+     * The fitted touch distributions for the layout last typed on (or the most used one), for the settings
+     * screen: the layout's rows of letters, and per key its sample count and parameters.
+     */
+    fun touchSnapshot(): Pair<List<String>, Map<Char, Pair<Float, TouchModel.KeyParams>>>? {
+        val (id, keys) = engine?.touchSnapshot(lastLayout?.profileId) ?: return null
+        return id.substringBefore('/').split('|') to keys
     }
 
     fun resetLearned(words: Boolean, touch: Boolean) {

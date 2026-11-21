@@ -483,9 +483,11 @@
     <string name="pref__spatial__learn_words__label" comment="Preference title">Learn my words</string>
     <string name="pref__spatial__learn_words__summary" comment="Preference summary">Remembers words you use and corrections you undo. Never leaves this device and is paused in incognito mode</string>
     <string name="pref__spatial__learned_data__label" comment="Preference title">Learned typing data</string>
-    <string name="pref__spatial__learned_data__summary" comment="Preference summary. Both placeholders are numbers">{words} words and {taps} taps learned. Tap to erase</string>
+    <string name="pref__spatial__learned_data__summary" comment="Preference summary. Both placeholders are numbers">{words} words and {taps} taps learned. Tap to view or erase</string>
     <string name="pref__spatial__learned_data__loading" comment="Preference summary shown before the model is loaded">Nothing loaded yet. Open the keyboard once to load it</string>
-    <string name="pref__spatial__learned_data__reset_message" comment="Dialog message">This erases everything the keyboard has learned about where your taps land and which words you use.</string>
+    <string name="pref__spatial__learned_data__summary_short" comment="Preference summary. Both placeholders are numbers">{words} words and {taps} taps learned</string>
+    <string name="pref__spatial__learned_data__map_caption" comment="Caption below a drawing of the keyboard">Each mark shows where your taps on that key tend to land and how scattered they are.</string>
+    <string name="pref__spatial__learned_data__reset_message" comment="Dialog message">Delete erases everything the keyboard has learned about where your taps land and which words you use.</string>
     <string name="enum__autocorrect_level__conservative" comment="Enum value label">Conservative</string>
     <string name="enum__autocorrect_level__conservative__description" comment="Enum value description">Only corrects when it is very sure. Unknown words are mostly left alone</string>
     <string name="enum__autocorrect_level__balanced" comment="Enum value label">Balanced</string>

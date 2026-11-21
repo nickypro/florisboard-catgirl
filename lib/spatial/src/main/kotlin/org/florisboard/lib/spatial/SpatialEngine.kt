@@ -388,10 +388,16 @@ class SpatialEngine(
         return EngineStats(user.wordCount, user.totalCount, taps)
     }
 
-    /** The fitted touch distribution per key for [profileId], for display. */
+    /**
+     * The fitted touch distribution per key, for display: the layout's profile id and, for each key that has
+     * been learned from, its sample count and parameters. With [profileId] null, the most used layout is taken.
+     */
     @Synchronized
-    fun touchSnapshot(profileId: String): Map<Char, Pair<Float, TouchModel.KeyParams>> {
-        return touchModels[profileId]?.snapshot() ?: emptyMap()
+    fun touchSnapshot(profileId: String? = null): Pair<String, Map<Char, Pair<Float, TouchModel.KeyParams>>>? {
+        val id = profileId?.takeIf { touchModels.containsKey(it) }
+            ?: touchModels.maxByOrNull { it.value.sampleCount }?.key
+            ?: return null
+        return id to touchModels.getValue(id).snapshot()
     }
 
     /** Forgets everything learned. */
