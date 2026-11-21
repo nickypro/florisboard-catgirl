@@ -28,9 +28,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
 import dev.patrickgold.florisboard.R
@@ -39,16 +42,18 @@ import dev.patrickgold.florisboard.app.Routes
 import dev.patrickgold.florisboard.app.enumDisplayEntriesOf
 import dev.patrickgold.florisboard.ime.keyboard.IncognitoMode
 import dev.patrickgold.florisboard.ime.nlp.SpellingLanguageMode
+import dev.patrickgold.florisboard.ime.nlp.spatial.AutocorrectLevel
 import dev.patrickgold.florisboard.lib.compose.FlorisHyperlinkText
 import dev.patrickgold.florisboard.lib.compose.FlorisScreen
+import dev.patrickgold.florisboard.nlpManager
 import dev.patrickgold.jetpref.datastore.model.observeAsState
 import dev.patrickgold.jetpref.datastore.ui.ExperimentalJetPrefDatastoreUi
 import dev.patrickgold.jetpref.datastore.ui.ListPreference
 import dev.patrickgold.jetpref.datastore.ui.Preference
 import dev.patrickgold.jetpref.datastore.ui.PreferenceGroup
 import dev.patrickgold.jetpref.datastore.ui.SwitchPreference
+import dev.patrickgold.jetpref.material.ui.JetPrefAlertDialog
 import org.florisboard.lib.android.AndroidVersion
-import org.florisboard.lib.compose.FlorisErrorCard
 import org.florisboard.lib.compose.stringRes
 
 @OptIn(ExperimentalJetPrefDatastoreUi::class)
@@ -58,17 +63,11 @@ fun TypingScreen() = FlorisScreen {
     previewFieldVisible = true
 
     val navController = LocalNavController.current
+    val nlpManager by LocalContext.current.nlpManager()
+    var showResetLearned by remember { mutableStateOf(false) }
+    var learnedVersion by remember { mutableIntStateOf(0) }
 
     content {
-        // This card is temporary and is therefore not using a string resource (not so temporary as we thought...)
-        FlorisErrorCard(
-            modifier = Modifier.padding(8.dp),
-            text = """
-                Suggestions (except system autofill) and spell checking are not available in this release. All
-                preferences in the "Corrections" group are properly implemented though.
-            """.trimIndent().replace('\n', ' '),
-        )
-
         PreferenceGroup(title = stringRes(R.string.pref__suggestion__title)) {
             SwitchPreference(
                 prefs.suggestion.enabled,
@@ -93,6 +92,75 @@ fun TypingScreen() = FlorisScreen {
                 title = stringRes(R.string.pref__suggestion__incognito_mode__label),
                 entries = enumDisplayEntriesOf(IncognitoMode::class),
             )
+        }
+
+        PreferenceGroup(title = stringRes(R.string.pref__spatial__title)) {
+            SwitchPreference(
+                prefs.spatial.autoCorrect,
+                title = stringRes(R.string.pref__spatial__auto_correct__label),
+                summary = stringRes(R.string.pref__spatial__auto_correct__summary),
+                enabledIf = { prefs.suggestion.enabled isEqualTo true },
+            )
+            ListPreference(
+                prefs.spatial.aggressiveness,
+                title = stringRes(R.string.pref__spatial__aggressiveness__label),
+                entries = enumDisplayEntriesOf(AutocorrectLevel::class),
+                enabledIf = { prefs.suggestion.enabled isEqualTo true && prefs.spatial.autoCorrect isEqualTo true },
+            )
+            SwitchPreference(
+                prefs.spatial.fixCapitalization,
+                title = stringRes(R.string.pref__spatial__fix_capitalization__label),
+                summary = stringRes(R.string.pref__spatial__fix_capitalization__summary),
+                enabledIf = { prefs.suggestion.enabled isEqualTo true && prefs.spatial.autoCorrect isEqualTo true },
+            )
+            SwitchPreference(
+                prefs.spatial.nextWordPrediction,
+                title = stringRes(R.string.pref__spatial__next_word_prediction__label),
+                summary = stringRes(R.string.pref__spatial__next_word_prediction__summary),
+                enabledIf = { prefs.suggestion.enabled isEqualTo true },
+            )
+            SwitchPreference(
+                prefs.spatial.learnTouch,
+                title = stringRes(R.string.pref__spatial__learn_touch__label),
+                summary = stringRes(R.string.pref__spatial__learn_touch__summary),
+                enabledIf = { prefs.suggestion.enabled isEqualTo true },
+            )
+            SwitchPreference(
+                prefs.spatial.learnWords,
+                title = stringRes(R.string.pref__spatial__learn_words__label),
+                summary = stringRes(R.string.pref__spatial__learn_words__summary),
+                enabledIf = { prefs.suggestion.enabled isEqualTo true },
+            )
+            val learned = remember(learnedVersion) { nlpManager.spatial.stats() }
+            Preference(
+                title = stringRes(R.string.pref__spatial__learned_data__label),
+                summary = if (learned == null) {
+                    stringRes(R.string.pref__spatial__learned_data__loading)
+                } else {
+                    stringRes(
+                        R.string.pref__spatial__learned_data__summary,
+                        "words" to learned.learnedWords,
+                        "taps" to learned.tapsLearned.toInt(),
+                    )
+                },
+                onClick = { showResetLearned = true },
+            )
+        }
+
+        if (showResetLearned) {
+            JetPrefAlertDialog(
+                title = stringRes(R.string.action__reset_confirm_title),
+                confirmLabel = stringRes(R.string.action__yes),
+                dismissLabel = stringRes(R.string.action__no),
+                onDismiss = { showResetLearned = false },
+                onConfirm = {
+                    nlpManager.spatial.resetLearned(words = true, touch = true)
+                    learnedVersion++
+                    showResetLearned = false
+                },
+            ) {
+                Text(stringRes(R.string.pref__spatial__learned_data__reset_message))
+            }
         }
 
         PreferenceGroup(title = stringRes(R.string.pref__correction__title)) {

@@ -47,6 +47,7 @@ import dev.patrickgold.florisboard.ime.input.InputShiftState
 import dev.patrickgold.florisboard.ime.nlp.ClipboardSuggestionCandidate
 import dev.patrickgold.florisboard.ime.nlp.PunctuationRule
 import dev.patrickgold.florisboard.ime.nlp.SuggestionCandidate
+import dev.patrickgold.florisboard.ime.nlp.WordSuggestionCandidate
 import dev.patrickgold.florisboard.ime.onehanded.OneHandedMode
 import dev.patrickgold.florisboard.ime.popup.PopupMappingComponent
 import dev.patrickgold.florisboard.ime.text.composing.Composer
@@ -290,6 +291,9 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
         scope.launch {
             candidate.sourceProvider?.notifySuggestionAccepted(subtypeManager.activeSubtype, candidate)
         }
+        if (candidate is WordSuggestionCandidate && nlpManager.usesSpatialAutocorrect()) {
+            nlpManager.spatial.onCandidatePicked(candidate, editorInstance.activeContent)
+        }
         when (candidate) {
             is ClipboardSuggestionCandidate -> editorInstance.commitClipboardItem(candidate.clipboardItem)
             else -> editorInstance.commitCompletion(candidate)
@@ -297,7 +301,42 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
     }
 
     fun commitGesture(word: String) {
+        nlpManager.spatial.resetTrace()
         editorInstance.commitGesture(fixCase(word))
+    }
+
+    /**
+     * Replaces the word in front of the cursor with its automatic correction, if there is one. To be called right
+     * before a word separator goes into the editor.
+     *
+     * @param revertible Whether a backspace right after the separator should bring the typed word back.
+     *
+     * @return The candidate that was committed, or null if the word was left as typed.
+     */
+    private fun commitAutoCorrection(revertible: Boolean = true): SuggestionCandidate? {
+        if (!nlpManager.usesSpatialAutocorrect()) {
+            return nlpManager.getAutoCommitCandidate()?.also { commitCandidate(it) }
+        }
+        return nlpManager.spatial.onWordFinished(editorInstance.activeContent, revertible)?.also {
+            editorInstance.commitCompletion(it)
+        }
+    }
+
+    /** To be called once the separator following [commitAutoCorrection] is in the editor. */
+    private fun armAutoCorrectionRevert() {
+        nlpManager.spatial.armRevert(editorInstance.activeContent.selection.end)
+    }
+
+    /**
+     * Whether typing [text] finishes the word in front of the cursor. Apostrophes, hyphens and digits do not:
+     * they continue words like "don't", "e-mail" and "mp3".
+     */
+    private fun endsWord(text: String): Boolean {
+        if (!nlpManager.usesSpatialAutocorrect()) {
+            return !UCharacter.isUAlphabetic(UCharacter.codePointAt(text, 0))
+        }
+        val codePoint = UCharacter.codePointAt(text, 0)
+        return !UCharacter.isLetterOrDigit(codePoint) && "'\u2019-_@#/\\&+".indexOf(codePoint.toChar()) < 0
     }
 
     /**
@@ -427,6 +466,14 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
             it.isManualSelectionModeStart = false
             it.isManualSelectionModeEnd = false
         }
+        if (unit == OperationUnit.CHARACTERS && nlpManager.usesSpatialAutocorrect()) {
+            // A backspace right behind an automatic correction undoes the correction instead of deleting.
+            val revert = nlpManager.spatial.takeRevert(editorInstance.activeContent)
+            if (revert != null && editorInstance.replaceBeforeCursor(revert.deleteCount, revert.replacement)) {
+                return
+            }
+        }
+        if (unit == OperationUnit.CHARACTERS) nlpManager.spatial.onBackspace() else nlpManager.spatial.resetTrace()
         revertPreviouslyAcceptedCandidate()
         editorInstance.deleteBackwards(unit)
     }
@@ -450,6 +497,9 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
     private fun handleEnter() {
         val info = editorInstance.activeInfo
         val isShiftPressed = inputEventDispatcher.isPressed(KeyCode.SHIFT)
+        // Enter finishes the word like any separator. The text may be gone the next moment (sent, submitted),
+        // so there is nothing to undo afterwards.
+        commitAutoCorrection(revertible = false)
         if (editorInstance.tryPerformEnterCommitRaw()) {
             return
         }
@@ -539,8 +589,13 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
      * but skips handling changing to characters keyboard and double space periods.
      */
     fun handleHardwareKeyboardSpace() {
-        val candidate = nlpManager.getAutoCommitCandidate()
-        candidate?.let { commitCandidate(it) }
+        val candidate = if (nlpManager.usesSpatialAutocorrect()) {
+            // Words typed on a hardware keyboard carry no touch positions; leave them alone.
+            nlpManager.spatial.resetTrace()
+            null
+        } else {
+            nlpManager.getAutoCommitCandidate()?.also { commitCandidate(it) }
+        }
         // Skip handling changing to characters keyboard and double space periods
         // TODO: this is whether we commit space after selecting candidate. Should be determined by SuggestionProvider
         if (!subtypeManager.activeSubtype.primaryLocale.supportsAutoSpace &&
@@ -554,32 +609,35 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
      * enabled by the user.
      */
     private fun handleSpace(data: KeyData) {
-        val candidate = nlpManager.getAutoCommitCandidate()
-        candidate?.let { commitCandidate(it) }
-        if (prefs.keyboard.spaceBarSwitchesToCharacters.get()) {
-            when (activeState.keyboardMode) {
-                KeyboardMode.NUMERIC_ADVANCED,
-                KeyboardMode.SYMBOLS,
-                KeyboardMode.SYMBOLS2 -> {
-                    activeState.keyboardMode = KeyboardMode.CHARACTERS
-                }
-                else -> { /* Do nothing */ }
-            }
-        }
-        if (prefs.correction.doubleSpacePeriod.get()) {
-            if (inputEventDispatcher.isConsecutiveUp(data)) {
-                val text = editorInstance.run { activeContent.getTextBeforeCursor(2) }
-                if (text.length == 2 && DoubleSpacePeriodMatcher.matches(text)) {
-                    editorInstance.deleteBackwards(OperationUnit.CHARACTERS)
-                    editorInstance.commitText(". ")
-                    return
+        val candidate = commitAutoCorrection()
+        try {
+            if (prefs.keyboard.spaceBarSwitchesToCharacters.get()) {
+                when (activeState.keyboardMode) {
+                    KeyboardMode.NUMERIC_ADVANCED,
+                    KeyboardMode.SYMBOLS,
+                    KeyboardMode.SYMBOLS2 -> {
+                        activeState.keyboardMode = KeyboardMode.CHARACTERS
+                    }
+                    else -> { /* Do nothing */ }
                 }
             }
-        }
-        // TODO: this is whether we commit space after selecting candidate. Should be determined by SuggestionProvider
-        if (!subtypeManager.activeSubtype.primaryLocale.supportsAutoSpace &&
-                candidate != null) { /* Do nothing */ } else {
-            editorInstance.commitText(KeyCode.SPACE.toChar().toString())
+            if (prefs.correction.doubleSpacePeriod.get()) {
+                if (inputEventDispatcher.isConsecutiveUp(data)) {
+                    val text = editorInstance.run { activeContent.getTextBeforeCursor(2) }
+                    if (text.length == 2 && DoubleSpacePeriodMatcher.matches(text)) {
+                        editorInstance.deleteBackwards(OperationUnit.CHARACTERS)
+                        editorInstance.commitText(". ")
+                        return
+                    }
+                }
+            }
+            // TODO: this is whether we commit space after selecting candidate. Should be determined by SuggestionProvider
+            if (!subtypeManager.activeSubtype.primaryLocale.supportsAutoSpace &&
+                    candidate != null) { /* Do nothing */ } else {
+                editorInstance.commitText(KeyCode.SPACE.toChar().toString())
+            }
+        } finally {
+            if (candidate != null) armAutoCorrectionRevert()
         }
     }
 
@@ -782,7 +840,7 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
             KeyCode.VIEW_SYMBOLS2 -> activeState.keyboardMode = KeyboardMode.SYMBOLS2
             else -> {
                 if (activeState.imeUiMode == ImeUiMode.MEDIA) {
-                    nlpManager.getAutoCommitCandidate()?.let { commitCandidate(it) }
+                    commitAutoCorrection(revertible = false)
                     editorInstance.commitText(data.asString(isForDisplay = false))
                     return@batchEdit
                 }
@@ -807,10 +865,10 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
                     else -> when (data.type) {
                         KeyType.CHARACTER, KeyType.NUMERIC ->{
                             val text = data.asString(isForDisplay = false)
-                            if (!UCharacter.isUAlphabetic(UCharacter.codePointAt(text, 0))) {
-                                nlpManager.getAutoCommitCandidate()?.let { commitCandidate(it) }
-                            }
+                            val corrected = if (endsWord(text)) commitAutoCorrection() else null
                             editorInstance.commitChar(text)
+                            nlpManager.spatial.onCharCommitted(text, data.code)
+                            if (corrected != null) armAutoCorrectionRevert()
                         }
                         else -> {
                             flogError(LogTopic.KEY_EVENTS) { "Received unknown key: $data" }

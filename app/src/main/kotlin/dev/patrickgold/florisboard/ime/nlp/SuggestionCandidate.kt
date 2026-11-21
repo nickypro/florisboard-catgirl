@@ -111,6 +111,11 @@ data class WordSuggestionCandidate(
     override val isEligibleForAutoCommit: Boolean = false,
     override val isEligibleForUserRemoval: Boolean = true,
     override val sourceProvider: SuggestionProvider? = null,
+    /**
+     * True if this candidate is the user's own input, offered next to a pending automatic correction. Shown in
+     * quotation marks; picking it keeps the input exactly as typed.
+     */
+    val isVerbatim: Boolean = false,
 ) : SuggestionCandidate {
     override val icon: ImageVector? = null
 }

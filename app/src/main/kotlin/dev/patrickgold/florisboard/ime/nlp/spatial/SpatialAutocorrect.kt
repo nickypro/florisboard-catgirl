@@ -1,0 +1,545 @@
+/*
+ * Copyright (C) 2026 The FlorisBoard Contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package dev.patrickgold.florisboard.ime.nlp.spatial
+
+import android.content.Context
+import dev.patrickgold.florisboard.app.FlorisPreferenceStore
+import dev.patrickgold.florisboard.ime.editor.EditorContent
+import dev.patrickgold.florisboard.ime.keyboard.KeyboardMode
+import dev.patrickgold.florisboard.ime.nlp.SuggestionCandidate
+import dev.patrickgold.florisboard.ime.nlp.SuggestionProvider
+import dev.patrickgold.florisboard.ime.nlp.WordSuggestionCandidate
+import dev.patrickgold.florisboard.ime.smartbar.CandidatesDisplayMode
+import dev.patrickgold.florisboard.ime.text.key.KeyCode
+import dev.patrickgold.florisboard.ime.text.key.KeyType
+import dev.patrickgold.florisboard.ime.text.key.KeyVariation
+import dev.patrickgold.florisboard.ime.text.keyboard.TextKeyboard
+import dev.patrickgold.florisboard.keyboardManager
+import dev.patrickgold.florisboard.lib.devtools.flogError
+import dev.patrickgold.florisboard.lib.devtools.flogInfo
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import org.florisboard.lib.spatial.EngineStats
+import org.florisboard.lib.spatial.KeyGeom
+import org.florisboard.lib.spatial.KeyLayout
+import org.florisboard.lib.spatial.LanguageModel
+import org.florisboard.lib.spatial.SpatialEngine
+import org.florisboard.lib.spatial.SuggestResult
+import org.florisboard.lib.spatial.Tap
+import org.florisboard.lib.spatial.TouchModel
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Connects the keyboard to the spatial autocorrect engine.
+ *
+ * The keyboard reports every character key press together with where the finger landed. This class keeps those
+ * taps lined up with the word currently being typed in the editor, asks the engine what the taps most likely
+ * meant, and turns the answer into suggestion strip candidates, an automatic correction when a word is finished,
+ * and an undo when that correction is backspaced.
+ */
+class SpatialAutocorrect(context: Context) {
+    private val appContext = context.applicationContext
+    private val prefs by FlorisPreferenceStore
+    private val keyboardManager by appContext.keyboardManager()
+    private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
+    @Volatile
+    private var engine: SpatialEngine? = null
+    private val loadStarted = AtomicBoolean(false)
+    private val saveQueued = AtomicBoolean(false)
+    private val userFile get() = File(File(appContext.filesDir, "spatial").also { it.mkdirs() }, "learned.bin")
+
+    /** The candidates' source provider, so that long-pressing a candidate reaches [forget]. */
+    var provider: SuggestionProvider? = null
+
+    /**
+     * One typed character and, if it came from a plain key press, where the finger landed. The [tap] object is
+     * created once and handed to the engine every time, which lets the engine recognise input it has already
+     * decoded and only do the work for the newest letter.
+     */
+    private class Entry(val char: Char, val layout: KeyLayout?, val tap: Tap)
+
+    private class PendingTouch(val code: Int, val x: Float, val y: Float, val layout: KeyLayout)
+
+    /** A correction that a backspace can still undo. */
+    private class Revertible(val typed: String, val committed: String, var cursor: Int = -1)
+
+    class Revert(val deleteCount: Int, val replacement: String)
+
+    private val trace = ArrayList<Entry>()
+    private var pendingTouch: PendingTouch? = null
+    private var revertible: Revertible? = null
+
+    private class CachedLayout(val layout: KeyLayout?)
+
+    private val layouts = HashMap<Long, CachedLayout>()
+    private var lastLayout: KeyLayout? = null
+    private val fallbackLayout by lazy { KeyLayout.qwerty() }
+
+    val isLoaded: Boolean get() = engine != null
+
+    /** Loads the language model and what was learned earlier. Returns immediately; safe to call repeatedly. */
+    fun ensureLoaded() {
+        if (!loadStarted.compareAndSet(false, true)) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                val start = System.currentTimeMillis()
+                val model = appContext.assets.open(MODEL_ASSET).use { LanguageModel.load(it) }
+                val loaded = SpatialEngine(model)
+                val file = userFile
+                if (file.exists()) {
+                    try {
+                        file.inputStream().use { loaded.load(it) }
+                    } catch (e: Exception) {
+                        flogError { "Could not read learned typing data, starting fresh: $e" }
+                        loaded.reset()
+                    }
+                }
+                engine = loaded
+                flogInfo { "Spatial autocorrect ready in ${System.currentTimeMillis() - start} ms" }
+            } catch (e: Exception) {
+                flogError { "Could not load the spatial autocorrect model: $e" }
+                loadStarted.set(false)
+            }
+        }
+    }
+
+    /** Whether corrections and suggestions should be produced for the editor that currently has focus. */
+    private fun isUsable(): Boolean {
+        val state = keyboardManager.activeState
+        return prefs.suggestion.enabled.get() && state.keyVariation == KeyVariation.NORMAL
+    }
+
+    private fun configured(): SpatialEngine? {
+        val e = engine ?: return null
+        val cfg = e.config
+        val level = prefs.spatial.aggressiveness.get()
+        cfg.autoCorrect = prefs.spatial.autoCorrect.get()
+        cfg.thresholdKnown = level.thresholdKnown
+        cfg.thresholdUnknown = level.thresholdUnknown
+        cfg.preserveLowercase = !prefs.spatial.fixCapitalization.get()
+        cfg.learnTouch = prefs.spatial.learnTouch.get()
+        cfg.learnWords = prefs.spatial.learnWords.get()
+        cfg.learning = cfg.learnTouch || cfg.learnWords
+        e.allowOffensive = !prefs.suggestion.blockPossiblyOffensive.get()
+        return e
+    }
+
+    // --- Tap bookkeeping (main thread) ---
+
+    /**
+     * Called by the keyboard view just before it dispatches a plain press of a character key, with the position
+     * of the touch in keyboard coordinates. The position is attached to the character once it is committed.
+     */
+    fun onKeyTouched(keyboard: TextKeyboard, code: Int, x: Float, y: Float) {
+        val keyLayout = layoutOf(keyboard)
+        pendingTouch = if (keyLayout != null) PendingTouch(code, x, y, keyLayout) else null
+    }
+
+    fun clearPendingTouch() {
+        pendingTouch = null
+    }
+
+    /** Called after a character key has put [text] into the editor. */
+    fun onCharCommitted(text: String, code: Int) {
+        val touch = pendingTouch
+        pendingTouch = null
+        val char = text.singleOrNull()
+        synchronized(trace) {
+            if (char == null || !(char.isLetter() || char == '\'' || char == '’')) {
+                // A separator: the word is over. A correction just made for it stays undoable.
+                trace.clear()
+                return
+            }
+            revertible = null
+            if (touch != null && touch.code == code) {
+                trace.add(Entry(char, touch.layout, Tap(touch.x, touch.y, char)))
+            } else {
+                trace.add(Entry(char, null, Tap.literal(char)))
+            }
+            if (trace.size > MAX_TRACE) trace.removeAt(0)
+        }
+    }
+
+    /** Called when the character before the cursor is deleted by the user. */
+    fun onBackspace() {
+        synchronized(trace) {
+            if (trace.isNotEmpty()) trace.removeAt(trace.size - 1)
+        }
+        // Going back into a word means it was not right as committed: do not learn from it.
+        engine?.discardPending()
+        revertible = null
+    }
+
+    /** Forgets the taps of the current word, for anything that puts text in the editor other than key presses. */
+    fun resetTrace() {
+        synchronized(trace) { trace.clear() }
+        pendingTouch = null
+    }
+
+    private class Aligned(val taps: List<Tap>, val layout: KeyLayout, val fullyTyped: Boolean)
+
+    /**
+     * Lines the recorded taps up with [word], the composing text in the editor. Characters that were not typed in
+     * this run (the cursor was moved into an existing word, say) become taps without a position.
+     */
+    private fun align(word: String): Aligned {
+        val entries = synchronized(trace) { ArrayList(trace) }
+        // Find the stretch of the trace that matches the longest tail of the word. Typing can run ahead of the
+        // editor, so the match may end before the newest taps.
+        var bestEnd = entries.size
+        var bestLength = 0
+        for (end in entries.size downTo maxOf(0, entries.size - 4)) {
+            var m = 0
+            while (m < word.length && m < end && entries[end - 1 - m].char == word[word.length - 1 - m]) m++
+            if (m > bestLength) {
+                bestLength = m
+                bestEnd = end
+            }
+        }
+        val keyLayout = (0 until bestLength).firstNotNullOfOrNull { entries[bestEnd - 1 - it].layout } ?: fallbackLayout
+        val taps = ArrayList<Tap>(word.length)
+        val unmatched = word.length - bestLength
+        for (i in word.indices) {
+            val entry = if (i >= unmatched) entries[bestEnd - bestLength + (i - unmatched)] else null
+            when {
+                entry == null -> taps.add(Tap.literal(word[i]))
+                entry.layout === keyLayout || entry.layout == null -> taps.add(entry.tap)
+                // Typed on a different layout (the keyboard was resized mid-word): the position means nothing here.
+                else -> taps.add(Tap.literal(word[i]))
+            }
+        }
+        return Aligned(taps, keyLayout, fullyTyped = unmatched == 0)
+    }
+
+    /**
+     * Describes [keyboard]'s letter keys to the engine. Null for anything that is not a letter layout.
+     *
+     * The shifted and unshifted keyboards are different objects with the same geometry, and a word usually starts
+     * on one and continues on the other. Layouts are therefore cached by geometry, so both yield the same object.
+     */
+    private fun layoutOf(keyboard: TextKeyboard): KeyLayout? {
+        if (keyboard.mode != KeyboardMode.CHARACTERS) return null
+        var hash = 17L
+        for (key in keyboard.keys()) {
+            val bounds = key.touchBounds
+            val code = key.computedData.code
+            val folded = if (code in 0x41..0xFFFF) Character.toLowerCase(code) else code
+            hash = hash * 31 + folded
+            hash = hash * 31 + bounds.left.toRawBits()
+            hash = hash * 31 + bounds.top.toRawBits()
+            hash = hash * 31 + bounds.right.toRawBits()
+            hash = hash * 31 + bounds.bottom.toRawBits()
+        }
+        layouts[hash]?.let { return it.layout }
+        val keys = ArrayList<KeyGeom>()
+        var spaceLeft = 0f
+        var spaceTop = 0f
+        var spaceRight = 0f
+        var spaceBottom = 0f
+        val seen = HashSet<Char>()
+        for (key in keyboard.keys()) {
+            if (!key.isVisible || key.touchBounds.isEmpty()) continue
+            val data = key.computedData
+            val bounds = key.touchBounds
+            if (data.code == KeyCode.SPACE) {
+                spaceLeft = bounds.left; spaceTop = bounds.top; spaceRight = bounds.right; spaceBottom = bounds.bottom
+            } else if (data.type == KeyType.CHARACTER && data.code in 0x41..0xFFFF && Character.isLetter(data.code)) {
+                val char = data.code.toChar().lowercaseChar()
+                if (seen.add(char)) keys.add(KeyGeom(char, bounds.left, bounds.top, bounds.right, bounds.bottom))
+            }
+        }
+        val result = if (keys.size >= MIN_LETTER_KEYS) {
+            val unitW = keys.map { it.right - it.left }.sorted()[keys.size / 2]
+            val unitH = keys.map { it.bottom - it.top }.sorted()[keys.size / 2]
+            // Keys by row, left to right; wide keys (landscape) get their own statistics.
+            val rows = keys.groupBy { Math.round(it.centerY / unitH) }.toSortedMap().values
+                .joinToString("|") { row -> row.sortedBy { it.centerX }.joinToString("") { it.char.toString() } }
+            val shape = if (unitW > unitH) "wide" else "tall"
+            KeyLayout(keys, spaceLeft, spaceTop, spaceRight, spaceBottom, "$rows/$shape")
+        } else {
+            null
+        }
+        if (layouts.size >= MAX_LAYOUTS) layouts.clear()
+        layouts[hash] = CachedLayout(result)
+        if (result != null) lastLayout = result
+        return result
+    }
+
+    // --- Suggestions ---
+
+    /** Candidates for the suggestion strip. May be called from any thread. */
+    fun suggest(content: EditorContent, maxCandidateCount: Int): List<SuggestionCandidate> {
+        ensureLoaded()
+        val e = configured() ?: return emptyList()
+        if (!isUsable()) return emptyList()
+        val word = content.composingText
+        val textBefore = content.textBeforeSelection.dropLast(word.length)
+        if (word.isEmpty()) {
+            if (!prefs.spatial.nextWordPrediction.get() || textBefore.isBlank() || content.selection.isSelectionMode) {
+                return emptyList()
+            }
+            if (!textBefore.last().isWhitespace()) return emptyList()
+            val capitalise = prefs.correction.autoCapitalization.get() && e.isSentenceStart(textBefore)
+            return e.predictNext(textBefore, count = 3, capitalise = capitalise).map { text ->
+                WordSuggestionCandidate(
+                    text = text,
+                    confidence = 0.5,
+                    isEligibleForUserRemoval = false,
+                    sourceProvider = provider,
+                )
+            }
+        }
+        val aligned = align(word)
+        val result = e.suggest(aligned.taps, aligned.layout, textBefore, maxCandidateCount, aligned.fullyTyped)
+        return candidatesFor(result, maxCandidateCount)
+    }
+
+    private fun candidatesFor(result: SuggestResult, maxCount: Int): List<SuggestionCandidate> {
+        val auto = result.autoCorrection?.let { s ->
+            WordSuggestionCandidate(
+                text = s.text,
+                confidence = s.confidence.toDouble(),
+                isEligibleForAutoCommit = true,
+                isEligibleForUserRemoval = false,
+                sourceProvider = provider,
+            )
+        }
+        val typed = WordSuggestionCandidate(
+            text = result.typed,
+            confidence = 0.5,
+            isEligibleForUserRemoval = false,
+            sourceProvider = provider,
+            isVerbatim = auto != null,
+        )
+        val others = result.alternatives.map { s ->
+            WordSuggestionCandidate(
+                text = s.text,
+                confidence = s.confidence.toDouble(),
+                isEligibleForUserRemoval = true,
+                sourceProvider = provider,
+            )
+        }
+        return buildList {
+            if (prefs.suggestion.displayMode.get() == CandidatesDisplayMode.CLASSIC) {
+                // Three fixed slots: what a space will commit sits in the middle.
+                if (auto != null) {
+                    add(typed); add(auto)
+                    others.firstOrNull()?.let { add(it) }
+                } else if (others.isEmpty()) {
+                    add(typed)
+                } else {
+                    add(others[0]); add(typed)
+                    others.getOrNull(1)?.let { add(it) }
+                }
+            } else {
+                if (auto != null) {
+                    add(auto); add(typed)
+                }
+                addAll(others)
+            }
+        }.take(maxCount.coerceAtLeast(3))
+    }
+
+    // --- Finishing a word ---
+
+    /**
+     * Called when a word separator is about to be committed after the composing word in [content]. Returns the
+     * correction to commit in place of the word, or null to leave it as typed. Either way the word is handed to
+     * the engine to learn from.
+     *
+     * @param revertible Whether a following backspace should be able to undo the correction.
+     */
+    fun onWordFinished(content: EditorContent, revertible: Boolean): SuggestionCandidate? {
+        this.revertible = null
+        val word = content.composingText
+        val e = configured()
+        if (e == null || word.isEmpty() || !isUsable() || content.selection.isSelectionMode) {
+            resetTrace()
+            return null
+        }
+        val textBefore = content.textBeforeSelection.dropLast(word.length)
+        val aligned = align(word)
+        val result = e.suggest(aligned.taps, aligned.layout, textBefore, maxAlternatives = 0, aligned.fullyTyped)
+        val correction = result.autoCorrection
+        val committed = correction?.text ?: result.typed
+        if (!keyboardManager.activeState.isIncognitoMode && aligned.fullyTyped) {
+            e.commit(aligned.taps, aligned.layout, textBefore, result.typed, committed)
+            scheduleSave()
+        } else {
+            e.flush()
+        }
+        resetTrace()
+        if (correction == null) return null
+        if (revertible) this.revertible = Revertible(result.typed, committed)
+        return WordSuggestionCandidate(
+            text = committed,
+            confidence = correction.confidence.toDouble(),
+            isEligibleForAutoCommit = true,
+            isEligibleForUserRemoval = false,
+            sourceProvider = provider,
+        )
+    }
+
+    /** Called once the separator following a correction is in the editor, with the cursor position after it. */
+    fun armRevert(cursor: Int) {
+        revertible?.cursor = cursor
+    }
+
+    /**
+     * If the cursor still sits right behind an automatic correction, returns how to put the typed word back and
+     * tells the engine not to make that correction again. Otherwise returns null and the backspace proceeds.
+     */
+    fun takeRevert(content: EditorContent): Revert? {
+        val r = revertible ?: return null
+        revertible = null
+        val selection = content.selection
+        if (r.cursor < 0 || !selection.isValid || selection.isSelectionMode || selection.start != r.cursor) return null
+        val before = content.textBeforeSelection
+        val at = before.lastIndexOf(r.committed)
+        if (at < 0) return null
+        val tail = before.substring(at + r.committed.length)
+        if (tail.isEmpty() || tail.length > MAX_REVERT_TAIL || tail.any { it.isLetterOrDigit() }) return null
+        if (at > 0 && before[at - 1].isLetterOrDigit()) return null
+        engine?.revertLast()
+        scheduleSave()
+        return Revert(deleteCount = before.length - at, replacement = r.typed + tail)
+    }
+
+    /** Called when the user taps a candidate in the suggestion strip, before it is committed. */
+    fun onCandidatePicked(candidate: SuggestionCandidate, content: EditorContent) {
+        revertible = null
+        val e = configured()
+        val word = content.composingText
+        if (e != null && word.isNotEmpty() && isUsable() && !keyboardManager.activeState.isIncognitoMode) {
+            val aligned = align(word)
+            if (aligned.fullyTyped) {
+                val textBefore = content.textBeforeSelection.dropLast(word.length)
+                val picked = candidate.text.toString()
+                e.commit(aligned.taps, aligned.layout, textBefore, word, picked)
+                // Picking one's own text over a pending correction says: this is a word.
+                if (candidate is WordSuggestionCandidate && candidate.isVerbatim) e.keepWord(word)
+                scheduleSave()
+            }
+        } else {
+            e?.flush()
+        }
+        resetTrace()
+    }
+
+    /** Removes a learned word (long press on its candidate). Returns true if there was something to remove. */
+    fun forget(word: String): Boolean {
+        val removed = engine?.forgetWord(word) == true
+        if (removed) scheduleSave()
+        return removed
+    }
+
+    // --- Spell checking ---
+
+    /** Whether [word] is known, and if not, what it might have been. Null while the model is not loaded. */
+    fun spell(word: String, textBefore: String, maxSuggestions: Int): Pair<Boolean, List<String>>? {
+        ensureLoaded()
+        val e = configured() ?: return null
+        // No touch positions here: place every letter at the centre of its key, which makes the touch model act
+        // as a measure of how close two letters are on the keyboard.
+        val keyLayout = fallbackLayout
+        val taps = word.map { char ->
+            val index = keyLayout.indexOf(char.lowercaseChar())
+            if (index >= 0) Tap(keyLayout.keys[index].centerX, keyLayout.keys[index].centerY, char) else Tap.literal(char)
+        }
+        val result = e.suggest(taps, keyLayout, textBefore, maxSuggestions, allowCorrection = true)
+        if (result.typedIsKnown) return true to emptyList()
+        val suggestions = buildList {
+            result.autoCorrection?.let { add(it.text) }
+            for (alt in result.alternatives) {
+                if (alt.kind != org.florisboard.lib.spatial.Hypothesis.Kind.COMPLETION) add(alt.text)
+            }
+        }.take(maxSuggestions)
+        return false to suggestions
+    }
+
+    // --- Learned data ---
+
+    fun stats(): EngineStats? = engine?.stats()
+
+    /** The fitted touch distributions for the layout last typed on, for the settings screen. */
+    fun touchSnapshot(): Map<Char, Pair<Float, TouchModel.KeyParams>> {
+        val id = lastLayout?.profileId ?: return emptyMap()
+        return engine?.touchSnapshot(id) ?: emptyMap()
+    }
+
+    fun resetLearned(words: Boolean, touch: Boolean) {
+        engine?.reset(words, touch)
+        saveNow()
+    }
+
+    /** Called when the keyboard is hidden: a good moment to write learned data to disk. */
+    fun onFinishInput() {
+        resetTrace()
+        revertible = null
+        engine?.flush()
+        saveNow()
+    }
+
+    private fun scheduleSave() {
+        if (!saveQueued.compareAndSet(false, true)) return
+        scope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(SAVE_DELAY_MS)
+            saveQueued.set(false)
+            save()
+        }
+    }
+
+    private fun saveNow() {
+        scope.launch(Dispatchers.IO) { save() }
+    }
+
+    @Synchronized
+    private fun save() {
+        val e = engine ?: return
+        if (!e.needsSave) return
+        try {
+            val target = userFile
+            val tmp = File(target.parentFile, target.name + ".tmp")
+            tmp.outputStream().use { e.save(it) }
+            if (!tmp.renameTo(target)) {
+                target.delete()
+                tmp.renameTo(target)
+            }
+        } catch (ex: Exception) {
+            flogError { "Could not save learned typing data: $ex" }
+        }
+    }
+
+    companion object {
+        private const val MODEL_ASSET = "ime/spatial/en.fslm"
+        private const val MAX_TRACE = 64
+        private const val MIN_LETTER_KEYS = 20
+        private const val MAX_LAYOUTS = 16
+        private const val MAX_REVERT_TAIL = 3
+        private const val SAVE_DELAY_MS = 20_000L
+    }
+}
+
+/** How readily typed text is replaced. The thresholds are in nats; see [org.florisboard.lib.spatial.EngineConfig]. */
+enum class AutocorrectLevel(val thresholdKnown: Float, val thresholdUnknown: Float) {
+    CONSERVATIVE(5.5f, 2.5f),
+    BALANCED(4.0f, 0.25f),
+    AGGRESSIVE(3.0f, -0.5f);
+}

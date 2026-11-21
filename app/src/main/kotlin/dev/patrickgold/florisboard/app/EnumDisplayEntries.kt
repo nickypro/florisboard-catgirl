@@ -34,6 +34,7 @@ import dev.patrickgold.florisboard.ime.media.emoji.EmojiHistory
 import dev.patrickgold.florisboard.ime.media.emoji.EmojiSkinTone
 import dev.patrickgold.florisboard.ime.media.emoji.EmojiSuggestionType
 import dev.patrickgold.florisboard.ime.nlp.SpellingLanguageMode
+import dev.patrickgold.florisboard.ime.nlp.spatial.AutocorrectLevel
 import dev.patrickgold.florisboard.ime.onehanded.OneHandedMode
 import dev.patrickgold.florisboard.ime.smartbar.CandidatesDisplayMode
 import dev.patrickgold.florisboard.ime.smartbar.ExtendedActionsPlacement
@@ -342,6 +343,28 @@ private val ENUM_DISPLAY_ENTRIES = mapOf<Pair<KClass<*>, String>, @Composable ()
             entry(
                 key = IncognitoDisplayMode.DISPLAY_BEHIND_KEYBOARD,
                 label = stringRes(id = R.string.enum__incognito_display_mode__display_behind_keyboard),
+            )
+        }
+    },
+    AutocorrectLevel::class to DEFAULT to {
+        listPrefEntries {
+            entry(
+                key = AutocorrectLevel.CONSERVATIVE,
+                label = stringRes(R.string.enum__autocorrect_level__conservative),
+                description = stringRes(R.string.enum__autocorrect_level__conservative__description),
+                showDescriptionOnlyIfSelected = true,
+            )
+            entry(
+                key = AutocorrectLevel.BALANCED,
+                label = stringRes(R.string.enum__autocorrect_level__balanced),
+                description = stringRes(R.string.enum__autocorrect_level__balanced__description),
+                showDescriptionOnlyIfSelected = true,
+            )
+            entry(
+                key = AutocorrectLevel.AGGRESSIVE,
+                label = stringRes(R.string.enum__autocorrect_level__aggressive),
+                description = stringRes(R.string.enum__autocorrect_level__aggressive__description),
+                showDescriptionOnlyIfSelected = true,
             )
         }
     },

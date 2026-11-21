@@ -386,6 +386,39 @@ abstract class AbstractEditorInstance(context: Context) {
 
     open fun commitText(text: String): Boolean = commitTextInternal(text)
 
+    /**
+     * Replaces the [count] characters in front of the cursor with [text] and leaves the cursor behind it. Does
+     * nothing if there is a selection or the editor is raw.
+     *
+     * @return True on success, false if nothing was changed.
+     */
+    protected fun replaceTextBeforeCursor(count: Int, text: String): Boolean {
+        val content = activeContent
+        val selection = content.selection
+        if (selection.isNotValid || selection.isSelectionMode || activeInfo.isRawInputEditor) return false
+        if (count <= 0 || count > content.textBeforeSelection.length) return false
+        val ic = currentInputConnection() ?: return false
+        runBlocking {
+            ic.beginBatchEdit()
+            val newSelection = EditorRange.cursor(selection.start - count + text.length)
+            val newContent = content.generateCopy(
+                selection = newSelection,
+                textBeforeSelection = buildString {
+                    append(content.textBeforeSelection.dropLast(count))
+                    append(text)
+                },
+                selectedText = "",
+            )
+            expectedContentQueue.push(newContent)
+            // Same technique as in commitChar: going through the composing region avoids a visible delete.
+            ic.setComposingRegion(selection.start - count, selection.start)
+            ic.setComposingText(text, 1)
+            ic.setComposingRegion(newContent.composing)
+            ic.endBatchEdit()
+        }
+        return true
+    }
+
     private fun commitTextInternal(text: String): Boolean {
         val ic = currentInputConnection() ?: return false
         val content = activeContent

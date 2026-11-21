@@ -39,6 +39,7 @@ import dev.patrickgold.florisboard.ime.media.emoji.EmojiHistory
 import dev.patrickgold.florisboard.ime.media.emoji.EmojiSkinTone
 import dev.patrickgold.florisboard.ime.media.emoji.EmojiSuggestionType
 import dev.patrickgold.florisboard.ime.nlp.SpellingLanguageMode
+import dev.patrickgold.florisboard.ime.nlp.spatial.AutocorrectLevel
 import dev.patrickgold.florisboard.ime.onehanded.OneHandedMode
 import dev.patrickgold.florisboard.ime.smartbar.CandidatesDisplayMode
 import dev.patrickgold.florisboard.ime.smartbar.ExtendedActionsPlacement
@@ -663,6 +664,34 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
         )
     }
 
+    val spatial = Spatial()
+    inner class Spatial {
+        val autoCorrect = boolean(
+            key = "spatial__auto_correct",
+            default = true,
+        )
+        val aggressiveness = enum(
+            key = "spatial__aggressiveness",
+            default = AutocorrectLevel.BALANCED,
+        )
+        val learnTouch = boolean(
+            key = "spatial__learn_touch",
+            default = true,
+        )
+        val learnWords = boolean(
+            key = "spatial__learn_words",
+            default = true,
+        )
+        val fixCapitalization = boolean(
+            key = "spatial__fix_capitalization",
+            default = false,
+        )
+        val nextWordPrediction = boolean(
+            key = "spatial__next_word_prediction",
+            default = true,
+        )
+    }
+
     val smartbar = Smartbar()
     inner class Smartbar {
         val enabled = boolean(
@@ -729,7 +758,7 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
         )
         val enabled = boolean(
             key = "suggestion__enabled",
-            default = false,
+            default = true,
         )
         val displayMode = enum(
             key = "suggestion__display_mode",

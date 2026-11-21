@@ -1,0 +1,20 @@
+# Legitimate words a dictionary is unlikely to have: tools, products, games, places, names.
+# Used to measure how often correctly typed unknown words get "corrected".
+florisboard kubectl nginx tailscale runpod hetzner pytorch numpy wandb einops zsh tmux fzf ncdu nvtop
+arxiv huggingface ollama vllm qwen deepseek typst obsidian mastodon bluesky tumblr pixiv vtuber genshin
+minecraft terraria balatro factorio valorant blahaj ikea aldi lidl tesco supervalu luas eircode taoiseach
+gardai slainte saoirse niamh aoife cian oisin sinead siobhan eoin tadhg caoimhe ciara ruairi fionn
+grainne padraig seamus roisin orla dara cormac kotlin gradle webpack vite pnpm deno bun rustc clippy
+serde tokio axum sqlite postgres redis grafana prometheus kibana terraform ansible proxmox truenas jellyfin
+plex sonarr radarr wireguard cloudflare vercel netlify supabase firebase stripe paypal revolut monzo wise
+klarna zalando asos shein temu aliexpress etsy vinted depop strava garmin fitbit peloton duolingo anki
+notion figma canva miro trello asana jira confluence zoom teams slack telegram matrix element xmpp
+neovim emacs vscode intellij pycharm jupyter colab kaggle latex bibtex overleaf zotero mendeley
+transformer tokenizer logits softmax relu gelu adamw lora qlora gguf safetensors onnx tensorrt cuda
+autoencoder embeddings interpretability steerability parascopes sparsity residual unembed
+zelda hyrule ganon pikachu eevee kirby metroid samus bowser yoshi waluigi sonic tetris
+ghibli totoro miyazaki evangelion gundam madoka frieren bocchi yuri isekai shonen seinen
+baklava shakshuka tteokbokki bibimbap gochujang kimchi okonomiyaki takoyaki onigiri mochi
+dunnes centra spar applegreen maxol circle pennys smyths argos currys halfords
+stillorgan drumcondra rathmines ranelagh phibsborough clontarf howth dalkey bray greystones
+maynooth athlone kilkenny wexford waterford limerick tralee killarney dingle sligo letterkenny

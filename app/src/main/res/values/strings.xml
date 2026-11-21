@@ -470,6 +470,28 @@
 
     <!-- Typing strings -->
     <string name="settings__typing__title" comment="Title of Typing screen">Typing</string>
+    <string name="pref__spatial__title" comment="Preference group title">Spatial autocorrect</string>
+    <string name="pref__spatial__auto_correct__label" comment="Preference title">Auto-correct while typing</string>
+    <string name="pref__spatial__auto_correct__summary" comment="Preference summary">Fixes mistyped words when you finish them, judging by where each tap landed and by the words around it. Backspace undoes a correction</string>
+    <string name="pref__spatial__aggressiveness__label" comment="Preference title">Correction strength</string>
+    <string name="pref__spatial__fix_capitalization__label" comment="Preference title">Fix capitalization</string>
+    <string name="pref__spatial__fix_capitalization__summary" comment="Preference summary">Capitalizes words such as \"I\" and \"Monday\" when typed in lowercase</string>
+    <string name="pref__spatial__next_word_prediction__label" comment="Preference title">Next-word predictions</string>
+    <string name="pref__spatial__next_word_prediction__summary" comment="Preference summary">Suggests likely next words before you start typing</string>
+    <string name="pref__spatial__learn_touch__label" comment="Preference title">Adapt to my typing</string>
+    <string name="pref__spatial__learn_touch__summary" comment="Preference summary">Learns where your fingers actually land on each key. Never leaves this device</string>
+    <string name="pref__spatial__learn_words__label" comment="Preference title">Learn my words</string>
+    <string name="pref__spatial__learn_words__summary" comment="Preference summary">Remembers words you use and corrections you undo. Never leaves this device and is paused in incognito mode</string>
+    <string name="pref__spatial__learned_data__label" comment="Preference title">Learned typing data</string>
+    <string name="pref__spatial__learned_data__summary" comment="Preference summary. Both placeholders are numbers">{words} words and {taps} taps learned. Tap to erase</string>
+    <string name="pref__spatial__learned_data__loading" comment="Preference summary shown before the model is loaded">Nothing loaded yet. Open the keyboard once to load it</string>
+    <string name="pref__spatial__learned_data__reset_message" comment="Dialog message">This erases everything the keyboard has learned about where your taps land and which words you use.</string>
+    <string name="enum__autocorrect_level__conservative" comment="Enum value label">Conservative</string>
+    <string name="enum__autocorrect_level__conservative__description" comment="Enum value description">Only corrects when it is very sure. Unknown words are mostly left alone</string>
+    <string name="enum__autocorrect_level__balanced" comment="Enum value label">Balanced</string>
+    <string name="enum__autocorrect_level__balanced__description" comment="Enum value description">Corrects what is more likely a typo than not</string>
+    <string name="enum__autocorrect_level__aggressive" comment="Enum value label">Aggressive</string>
+    <string name="enum__autocorrect_level__aggressive__description" comment="Enum value description">Corrects more often, including real words that look out of place</string>
     <string name="pref__suggestion__title" comment="Preference group title">Suggestions</string>
     <string name="pref__suggestion__enabled__label" comment="Preference title">Display suggestions</string>
     <string name="pref__suggestion__enabled__summary" comment="Preference summary">Provides suggestions while you type</string>

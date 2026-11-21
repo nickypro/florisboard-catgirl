@@ -31,6 +31,7 @@ import dev.patrickgold.florisboard.ime.editor.EditorRange
 import dev.patrickgold.florisboard.ime.media.emoji.EmojiSuggestionProvider
 import dev.patrickgold.florisboard.ime.nlp.han.HanShapeBasedLanguageProvider
 import dev.patrickgold.florisboard.ime.nlp.latin.LatinLanguageProvider
+import dev.patrickgold.florisboard.ime.nlp.spatial.SpatialAutocorrect
 import dev.patrickgold.florisboard.keyboardManager
 import dev.patrickgold.florisboard.lib.util.NetworkUtils
 import dev.patrickgold.florisboard.subtypeManager
@@ -61,11 +62,13 @@ class NlpManager(context: Context) {
     private val subtypeManager by context.subtypeManager()
 
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    /** Spatial autocorrect: owns the tap trace and the decoding engine behind the Latin provider. */
+    val spatial = SpatialAutocorrect(context)
     private val clipboardSuggestionProvider = ClipboardSuggestionProvider(context)
     private val emojiSuggestionProvider = EmojiSuggestionProvider(context)
     private val providers = guardedByLock {
         mapOf(
-            LatinLanguageProvider.ProviderId to ProviderInstanceWrapper(LatinLanguageProvider(context)),
+            LatinLanguageProvider.ProviderId to ProviderInstanceWrapper(LatinLanguageProvider(context, spatial)),
             HanShapeBasedLanguageProvider.ProviderId to ProviderInstanceWrapper(HanShapeBasedLanguageProvider(context)),
         )
     }
@@ -226,7 +229,7 @@ class NlpManager(context: Context) {
                 }
             }
             internalSuggestionsGuard.withLock {
-                if (internalSuggestions.first < reqTime) {
+                if (internalSuggestions.first <= reqTime) {
                     internalSuggestions = reqTime to buildList {
                         addAll(emojiSuggestions)
                         addAll(suggestions)
@@ -252,6 +255,12 @@ class NlpManager(context: Context) {
 
     fun getAutoCommitCandidate(): SuggestionCandidate? {
         return activeCandidates.firstOrNull { it.isEligibleForAutoCommit }
+    }
+
+    /** Whether the active subtype is served by spatial autocorrect, which decides corrections itself. */
+    fun usesSpatialAutocorrect(subtype: Subtype = subtypeManager.activeSubtype): Boolean {
+        return subtype.nlpProviders.suggestion == LatinLanguageProvider.ProviderId &&
+            LatinLanguageProvider.supports(subtype)
     }
 
     fun removeSuggestion(subtype: Subtype, candidate: SuggestionCandidate): Boolean {

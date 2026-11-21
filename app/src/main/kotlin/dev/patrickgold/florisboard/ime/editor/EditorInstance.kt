@@ -127,6 +127,12 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
         }
     }
 
+    override fun handleFinishInputView() {
+        super.handleFinishInputView()
+        // The keyboard is going away: a good moment to write learned typing data to disk.
+        nlpManager.spatial.onFinishInput()
+    }
+
     override fun handleSelectionUpdate(oldSelection: EditorRange, newSelection: EditorRange, composing: EditorRange) {
         autoSpace.setInactiveFromUpdate()
         phantomSpace.setInactiveFromUpdate()
@@ -268,6 +274,17 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
                 updateLastCommitPosition()
             }
         }
+    }
+
+    /**
+     * Replaces the [count] characters in front of the cursor with [text], used to undo an automatic correction.
+     *
+     * @return True on success, false if nothing was changed.
+     */
+    fun replaceBeforeCursor(count: Int, text: String): Boolean {
+        autoSpace.setInactive()
+        phantomSpace.setInactive()
+        return super.replaceTextBeforeCursor(count, text)
     }
 
     /**
