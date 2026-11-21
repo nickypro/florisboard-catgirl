@@ -151,6 +151,17 @@ android {
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += listOf("release")
         }
+
+        // A release-grade build with its own application id, so it installs next to the official app
+        // instead of replacing it.
+        create("spatial") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".spatial"
+            versionNameSuffix = "-spatial+${getGitCommitHash(short = true).get()}"
+            matchingFallbacks += listOf("release")
+
+            resValue("string", "floris_app_name", "FlorisBoard Spatial")
+        }
     }
 
     aboutLibraries {
