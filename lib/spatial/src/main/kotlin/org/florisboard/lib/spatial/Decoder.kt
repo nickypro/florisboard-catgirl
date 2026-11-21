@@ -449,7 +449,7 @@ class Decoder(
             val node = layer.node[t]
             for (ti in lm.termStart(node) until lm.termEnd(node)) {
                 val w = lm.termWord(ti)
-                val c = layer.cost[t] + cfg.lmWeight * lmCost(context, w, lm.word(w))
+                val c = layer.cost[t] + cfg.lmWeight * lmCost(context, w)
                 if (c >= bestCost[n - 1]) continue
                 // Keep one entry per word, cheapest first.
                 var existing = -1
@@ -523,11 +523,11 @@ class Decoder(
     }
 
     /** Language model cost of [wordId] after [ctx], blended with the user's own history. */
-    private fun lmCost(ctx: DecodeContext, wordId: Int, word: String): Float {
+    private fun lmCost(ctx: DecodeContext, wordId: Int): Float {
         val base = lm.logP(ctx.prevId, wordId)
         val a = user.weight()
         if (a <= 0f) return -base
-        val pu = user.probability(ctx.prevKey, foldWord(word))
+        val pu = user.probability(ctx.prevKey, lm.key(wordId))
         if (pu <= 0f) return -base - UserModel.safeLn(1f - a)
         return -UserModel.safeLn((1f - a) * exp(base) + a * pu)
     }
@@ -557,11 +557,12 @@ class Decoder(
         // The typed letters themselves, scored outside the beam so they can never be pruned away.
         var literalSpatial = 0f
         for (i in 0 until n) literalSpatial += matchCosts[i][keyIndex(taps[i].baseChar)]
+        val literalNode = lm.nodeFor(literalKey)
         val literalIds = lm.idsForKey(literalKey)
         var literalCost = Float.MAX_VALUE
         var literalText = literalKey
         for (id in literalIds) {
-            val c = literalSpatial + cfg.lmWeight * lmCost(context, id, lm.word(id))
+            val c = literalSpatial + cfg.lmWeight * lmCost(context, id)
             if (c < literalCost) {
                 literalCost = c
                 literalText = lm.word(id)
@@ -584,13 +585,12 @@ class Decoder(
             val splitIndex = meta ushr SPLIT_SHIFT
             if (splitIndex == 0) {
                 if (edits > budget) continue
+                if (node == literalNode) continue // scored above
                 for (ti in lm.termStart(node) until lm.termEnd(node)) {
                     val w = lm.termWord(ti)
                     val word = lm.word(w)
-                    val isLiteral = foldWord(word) == literalKey
-                    if (isLiteral) continue // scored above
                     offer(
-                        word, last.cost[t] + cfg.lmWeight * lmCost(context, w, word), Hypothesis.Kind.CORRECTION,
+                        word, last.cost[t] + cfg.lmWeight * lmCost(context, w), Hypothesis.Kind.CORRECTION,
                         edits, lm.isOffensive(w),
                     )
                 }
@@ -598,11 +598,11 @@ class Decoder(
                 val split = splits[splitIndex - 1]
                 if (edits + split.edits > 2) continue
                 val firstWord = lm.word(split.wordId)
-                val ctx = DecodeContext(split.wordId, foldWord(firstWord))
+                val ctx = DecodeContext(split.wordId, lm.key(split.wordId))
                 for (ti in lm.termStart(node) until lm.termEnd(node)) {
                     val w = lm.termWord(ti)
                     val word = lm.word(w)
-                    val c = last.cost[t] + cfg.lmWeight * lmCost(ctx, w, word)
+                    val c = last.cost[t] + cfg.lmWeight * lmCost(ctx, w)
                     val offensive = lm.isOffensive(w) || lm.isOffensive(split.wordId)
                     offer("$firstWord $word", c, Hypothesis.Kind.SPLIT, edits + split.edits, offensive)
                 }
@@ -691,14 +691,14 @@ class Decoder(
         val seen = HashSet<Int>()
         for (t in candidates.take(COMPLETION_TOKENS)) {
             val node = last.node[t]
-            val depth = depthOf(node)
+            val depth = lm.depth(node)
             for (w in bestBelow(node, if (results.isEmpty()) maxCompletions + 1 else 2)) {
                 if (!seen.add(w)) continue
                 if (lm.isOffensive(w)) continue
                 val word = lm.word(w)
-                val extra = foldWord(word).length - depth
+                val extra = lm.key(w).length - depth
                 if (extra <= 0) continue
-                val c = last.cost[t] + cfg.lmWeight * lmCost(context, w, word) +
+                val c = last.cost[t] + cfg.lmWeight * lmCost(context, w) +
                     cfg.completionCost + cfg.completionPerCharCost * extra
                 results.add(Hypothesis(word, c, Hypothesis.Kind.COMPLETION, last.meta[t] and EDIT_MASK))
             }
@@ -722,63 +722,65 @@ class Decoder(
         }
     }
 
-    private fun depthOf(node: Int): Int {
-        // Children are stored after their parents level by level, so depth is found by walking levels.
-        var depth = 0
-        var levelStart = 0
-        var levelEnd = 1
-        while (node >= levelEnd) {
-            val nextStart = levelEnd
-            var nextEnd = levelEnd
-            // The last node of this level with children marks where the next level ends.
-            var i = levelEnd - 1
-            while (i >= levelStart) {
-                val cc = lm.childCount(i)
-                if (cc > 0) {
-                    nextEnd = lm.nodeFirstChild[i] + cc
-                    break
-                }
-                i--
-            }
-            if (nextEnd == nextStart) break
-            levelStart = nextStart
-            levelEnd = nextEnd
-            depth++
+    // Scratch space for [bestBelow]: a binary max-heap of trie nodes ordered by their subtree's best word.
+    private var heap = IntArray(256)
+    private var heapSize = 0
+
+    private fun heapPush(node: Int) {
+        if (heapSize == heap.size) heap = heap.copyOf(heapSize * 2)
+        var i = heapSize++
+        val key = lm.maxLogPRaw(node)
+        while (i > 0) {
+            val parent = (i - 1) ushr 1
+            if (lm.maxLogPRaw(heap[parent]) >= key) break
+            heap[i] = heap[parent]
+            i = parent
         }
-        return depth
+        heap[i] = node
     }
 
-    /** The [count] likeliest words strictly below [node] by unigram probability, best first. */
+    private fun heapPop(): Int {
+        val top = heap[0]
+        val last = heap[--heapSize]
+        val key = lm.maxLogPRaw(last)
+        var i = 0
+        while (true) {
+            var child = 2 * i + 1
+            if (child >= heapSize) break
+            if (child + 1 < heapSize && lm.maxLogPRaw(heap[child + 1]) > lm.maxLogPRaw(heap[child])) child++
+            if (key >= lm.maxLogPRaw(heap[child])) break
+            heap[i] = heap[child]
+            i = child
+        }
+        heap[i] = last
+        return top
+    }
+
+    /**
+     * The [count] likeliest words strictly below [node] by unigram probability, best first.
+     *
+     * Every node knows the best probability anywhere in its subtree, so the search always expands the most
+     * promising node next and reaches each of the top words after about as many steps as the word is long.
+     */
     private fun bestBelow(node: Int, count: Int): List<Int> {
-        // Best-first walk: a node's bound is the best probability anywhere in its subtree.
-        val heapNodes = ArrayList<Int>()
         val out = ArrayList<Int>(count)
+        heapSize = 0
         val first = lm.nodeFirstChild[node]
-        for (child in first until first + lm.childCount(node)) heapNodes.add(child)
-        var guard = 0
-        while (out.size < count && heapNodes.isNotEmpty() && guard++ < 400) {
-            var bi = 0
-            for (i in 1 until heapNodes.size) {
-                if (lm.maxLogP(heapNodes[i]) > lm.maxLogP(heapNodes[bi])) bi = i
-            }
-            val cur = heapNodes.removeAt(bi)
-            val bound = lm.maxLogP(cur)
-            var emitted = false
+        for (child in first until first + lm.childCount(node)) heapPush(child)
+        var steps = 0
+        while (out.size < count && heapSize > 0 && steps++ < MAX_COMPLETION_STEPS) {
+            val cur = heapPop()
+            val bound = lm.maxLogPRaw(cur)
+            // A word ending here that attains the subtree's best is the next best word overall.
             for (ti in lm.termStart(cur) until lm.termEnd(cur)) {
                 val w = lm.termWord(ti)
-                if (lm.logP(w) >= bound - 0.0015f && !out.contains(w)) {
-                    out.add(w)
-                    emitted = true
+                if (lm.logPRaw(w) >= bound) {
+                    if (!out.contains(w)) out.add(w)
                     break
                 }
             }
             val f = lm.nodeFirstChild[cur]
-            if (emitted) {
-                // The rest of this subtree may still hold good words; re-queue its children.
-                for (child in f until f + lm.childCount(cur)) heapNodes.add(child)
-            } else {
-                for (child in f until f + lm.childCount(cur)) heapNodes.add(child)
-            }
+            for (child in f until f + lm.childCount(cur)) heapPush(child)
         }
         return out
     }
@@ -813,7 +815,8 @@ class Decoder(
         private const val MAX_SPLITS = 2047
         private const val EDIT_MASK = 0xF
         private const val SPLIT_SHIFT = 4
-        private const val COMPLETION_TOKENS = 12
+        private const val COMPLETION_TOKENS = 8
+        private const val MAX_COMPLETION_STEPS = 48
 
         /** Letters a to z, then the apostrophe. */
         const val KEY_COUNT = 27

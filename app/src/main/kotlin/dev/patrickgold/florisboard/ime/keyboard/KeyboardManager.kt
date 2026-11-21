@@ -470,6 +470,9 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
             // A backspace right behind an automatic correction undoes the correction instead of deleting.
             val revert = nlpManager.spatial.takeRevert(editorInstance.activeContent)
             if (revert != null && editorInstance.replaceBeforeCursor(revert.deleteCount, revert.replacement)) {
+                // The cursor may end up where it was, in which case the editor reports no change; refresh the
+                // suggestions for the restored text ourselves.
+                resetSuggestions(editorInstance.activeContent)
                 return
             }
         }

@@ -16,6 +16,7 @@
 package dev.patrickgold.florisboard.ime.nlp.spatial
 
 import android.content.Context
+import android.util.Log
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
 import dev.patrickgold.florisboard.ime.editor.EditorContent
 import dev.patrickgold.florisboard.ime.keyboard.KeyboardMode
@@ -29,7 +30,6 @@ import dev.patrickgold.florisboard.ime.text.key.KeyVariation
 import dev.patrickgold.florisboard.ime.text.keyboard.TextKeyboard
 import dev.patrickgold.florisboard.keyboardManager
 import dev.patrickgold.florisboard.lib.devtools.flogError
-import dev.patrickgold.florisboard.lib.devtools.flogInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,8 +42,12 @@ import org.florisboard.lib.spatial.SpatialEngine
 import org.florisboard.lib.spatial.SuggestResult
 import org.florisboard.lib.spatial.Tap
 import org.florisboard.lib.spatial.TouchModel
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * Connects the keyboard to the spatial autocorrect engine.
@@ -62,6 +66,9 @@ class SpatialAutocorrect(context: Context) {
     @Volatile
     private var engine: SpatialEngine? = null
     private val loadStarted = AtomicBoolean(false)
+
+    /** Held around decodes, so that the main thread can give up waiting for one (see [onWordFinished]). */
+    private val engineLock = ReentrantLock()
     private val saveQueued = AtomicBoolean(false)
     private val userFile get() = File(File(appContext.filesDir, "spatial").also { it.mkdirs() }, "learned.bin")
 
@@ -111,11 +118,31 @@ class SpatialAutocorrect(context: Context) {
                         loaded.reset()
                     }
                 }
+                val loadedAt = System.currentTimeMillis()
+                warmUp(loaded)
                 engine = loaded
-                flogInfo { "Spatial autocorrect ready in ${System.currentTimeMillis() - start} ms" }
+                Log.i(TAG, "model loaded in ${loadedAt - start} ms, warmed up in ${System.currentTimeMillis() - loadedAt} ms")
             } catch (e: Exception) {
                 flogError { "Could not load the spatial autocorrect model: $e" }
                 loadStarted.set(false)
+            }
+        }
+    }
+
+    /**
+     * Decodes a few words before the engine goes live, so that the runtime has compiled the decoder's inner loops
+     * by the time the user's first keystrokes arrive. Nothing is learned from this.
+     */
+    private fun warmUp(e: SpatialEngine) {
+        val keyLayout = fallbackLayout
+        val words = listOf("the", "because", "tomorow", "seehow", "something")
+        repeat(WARM_UP_ROUNDS) {
+            for (word in words) {
+                val taps = word.map { char ->
+                    val key = keyLayout.keys[keyLayout.indexOf(char)]
+                    Tap(key.centerX, key.centerY, char)
+                }
+                for (k in 1..taps.size) e.suggest(taps.subList(0, k), keyLayout, "we need to ")
             }
         }
     }
@@ -329,7 +356,15 @@ class SpatialAutocorrect(context: Context) {
             }
         }
         val aligned = align(word)
-        val result = e.suggest(aligned.taps, aligned.layout, textBefore, maxCandidateCount, aligned.fullyTyped)
+        val start = System.nanoTime()
+        val result = engineLock.withLock {
+            e.suggest(aligned.taps, aligned.layout, textBefore, maxCandidateCount, aligned.fullyTyped)
+        }
+        // adb shell setprop log.tag.SpatialAutocorrect DEBUG
+        if (Log.isLoggable(TAG, Log.DEBUG)) {
+            val micros = (System.nanoTime() - start) / 1000
+            Log.d(TAG, "decoded ${aligned.taps.size} taps in $micros us (typed in full: ${aligned.fullyTyped})")
+        }
         return candidatesFor(result, maxCandidateCount)
     }
 
@@ -402,15 +437,27 @@ class SpatialAutocorrect(context: Context) {
         }
         val textBefore = content.textBeforeSelection.dropLast(word.length)
         val aligned = align(word)
-        val result = e.suggest(aligned.taps, aligned.layout, textBefore, maxAlternatives = 0, aligned.fullyTyped)
+        // This runs on the main thread in the middle of a key press. If a background decode is hogging the
+        // engine, typing wins: the word goes in as typed.
+        if (!engineLock.tryLock(MAX_MAIN_THREAD_WAIT_MS, TimeUnit.MILLISECONDS)) {
+            resetTrace()
+            return null
+        }
+        val result: SuggestResult
+        try {
+            result = e.suggest(aligned.taps, aligned.layout, textBefore, maxAlternatives = 0, aligned.fullyTyped)
+            val committed = result.autoCorrection?.text ?: result.typed
+            if (!keyboardManager.activeState.isIncognitoMode && aligned.fullyTyped) {
+                e.commit(aligned.taps, aligned.layout, textBefore, result.typed, committed)
+                scheduleSave()
+            } else {
+                e.flush()
+            }
+        } finally {
+            engineLock.unlock()
+        }
         val correction = result.autoCorrection
         val committed = correction?.text ?: result.typed
-        if (!keyboardManager.activeState.isIncognitoMode && aligned.fullyTyped) {
-            e.commit(aligned.taps, aligned.layout, textBefore, result.typed, committed)
-            scheduleSave()
-        } else {
-            e.flush()
-        }
         resetTrace()
         if (correction == null) return null
         if (revertible) this.revertible = Revertible(result.typed, committed)
@@ -556,9 +603,11 @@ class SpatialAutocorrect(context: Context) {
         val e = engine ?: return
         if (!e.needsSave) return
         try {
+            // Serialise in memory first: the engine is locked while it writes, and typing must not wait on disk.
+            val bytes = ByteArrayOutputStream().also { e.save(it) }.toByteArray()
             val target = userFile
             val tmp = File(target.parentFile, target.name + ".tmp")
-            tmp.outputStream().use { e.save(it) }
+            tmp.writeBytes(bytes)
             if (!tmp.renameTo(target)) {
                 target.delete()
                 tmp.renameTo(target)
@@ -569,12 +618,15 @@ class SpatialAutocorrect(context: Context) {
     }
 
     companion object {
+        private const val TAG = "SpatialAutocorrect"
         private const val MODEL_ASSET = "ime/spatial/en.fslm"
         private const val MAX_TRACE = 64
         private const val MIN_LETTER_KEYS = 20
         private const val MAX_LAYOUTS = 16
         private const val MAX_REVERT_TAIL = 3
         private const val SAVE_DELAY_MS = 20_000L
+        private const val MAX_MAIN_THREAD_WAIT_MS = 40L
+        private const val WARM_UP_ROUNDS = 6
     }
 }
 

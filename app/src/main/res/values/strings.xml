@@ -472,7 +472,7 @@
     <string name="settings__typing__title" comment="Title of Typing screen">Typing</string>
     <string name="pref__spatial__title" comment="Preference group title">Spatial autocorrect</string>
     <string name="pref__spatial__auto_correct__label" comment="Preference title">Auto-correct while typing</string>
-    <string name="pref__spatial__auto_correct__summary" comment="Preference summary">Fixes mistyped words when you finish them, judging by where each tap landed and by the words around it. Backspace undoes a correction</string>
+    <string name="pref__spatial__auto_correct__summary" comment="Preference summary">Fixes mistyped words using where each tap landed. Backspace undoes a fix</string>
     <string name="pref__spatial__aggressiveness__label" comment="Preference title">Correction strength</string>
     <string name="pref__spatial__fix_capitalization__label" comment="Preference title">Fix capitalization</string>
     <string name="pref__spatial__fix_capitalization__summary" comment="Preference summary">Capitalizes words such as \"I\" and \"Monday\" when typed in lowercase</string>

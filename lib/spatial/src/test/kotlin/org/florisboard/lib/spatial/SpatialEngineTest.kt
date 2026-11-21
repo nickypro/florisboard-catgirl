@@ -145,30 +145,37 @@ class SpatialEngineTest {
     }
 
     @Test
-    fun `undoing a correction teaches the engine to leave the word alone`() {
+    fun `undoing a correction and typing on teaches the engine to leave the word alone`() {
         val e = engine()
         val before = "we met at "
         val taps = centred("teh")
         assertEquals("the", e.suggest(taps, layout, before).autoCorrection?.text)
         e.commit(taps, layout, before, "teh", "the")
         e.revertLast()
-        // The same correction is not made twice, even before the user confirms the word by typing on.
-        assertFalse(e.suggest(centred("teh"), layout, before).autoCorrection?.text == "the")
-        // Typing on confirms it.
+        // The user types the next word: the restored word was meant.
         e.commit(centred("bar"), layout, "$before teh ", "bar", "bar")
         assertNull(e.correction("teh", before))
         assertNull(e.correction("teh", "see you at "))
+        assertTrue(e.suggest(centred("teh"), layout, before).typedIsKnown)
+    }
 
-        // If instead the user goes back and edits the restored word, it was a typo after all: the rejected
-        // correction stays off, but the string is not taken for a word.
-        val e2 = engine()
-        e2.commit(taps, layout, before, "teh", "the")
-        e2.revertLast()
-        e2.discardPending()
-        e2.commit(centred("bar"), layout, before, "bar", "bar")
-        val again = e2.suggest(centred("teh"), layout, "see you at ")
-        assertFalse(again.typedIsKnown)
-        assertFalse(again.autoCorrection?.text == "the")
+    @Test
+    fun `one undo followed by an edit is forgiven, a second one stops the correction`() {
+        val e = engine()
+        val before = "we met at "
+        val taps = centred("teh")
+        // Undo, then go back into the word: a slip, or a typo of some other word. The correction stays.
+        e.commit(taps, layout, before, "teh", "the")
+        e.revertLast()
+        e.discardPending()
+        assertEquals("the", e.correction("teh", before))
+        assertFalse(e.suggest(centred("teh"), layout, before).typedIsKnown)
+        // The same thing again: now the keyboard stops making this correction.
+        e.commit(taps, layout, before, "teh", "the")
+        e.revertLast()
+        e.discardPending()
+        assertFalse(e.correction("teh", before) == "the")
+        assertFalse(e.suggest(centred("teh"), layout, before).typedIsKnown)
     }
 
     @Test

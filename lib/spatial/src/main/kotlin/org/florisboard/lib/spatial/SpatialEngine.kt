@@ -90,6 +90,7 @@ class SpatialEngine(
 
     private var pending: Commit? = null
     private var revertedWord: String? = null
+    private var revertedTo: String? = null
     private var dirty = false
 
     /** Whether possibly offensive words may be suggested. */
@@ -163,7 +164,7 @@ class SpatialEngine(
         val typed = buildString { for (t in taps) append(t.char) }
         if (taps.isEmpty()) return SuggestResult(typed, null, emptyList(), false)
         val context = contextFor(textBefore)
-        val result = decoder(layout).decode(taps, layout, context, maxCompletions = 3)
+        val result = decoder(layout).decode(taps, layout, context, maxCompletions = if (maxAlternatives > 0) 3 else 0)
         val literal = result.hypotheses.first { it.kind == Hypothesis.Kind.LITERAL }
         val pattern = casePattern(typed)
 
@@ -244,6 +245,7 @@ class SpatialEngine(
         revertedWord?.let {
             if (config.learnWords) user.keep(it)
             revertedWord = null
+            revertedTo = null
             dirty = true
         }
         val context = contextFor(textBefore)
@@ -271,19 +273,19 @@ class SpatialEngine(
     }
 
     /**
-     * The last committed word was a correction and the user undid it. That particular correction is never made
-     * again. If the user then carries on typing, the restored word is taken to be a real word (see [commit]);
-     * if they go back and edit it ([discardPending]), it was a typo after all and nothing more is learned.
+     * The last committed word was a correction and the user undid it. What that means depends on what they do
+     * next. If they carry on typing, the restored word was what they wanted: it is kept as a real word (see
+     * [commit]). If they go back and edit it ([discardPending]), it was a typo after all, just not of the word
+     * the keyboard guessed; that counts once against this particular correction, and a correction undone twice
+     * is not made again.
      */
     @Synchronized
     fun revertLast() {
         val commit = pending ?: return
         pending = null
         if (!commit.corrected || !config.learning || !config.learnWords) return
-        val typed = normaliseForLearning(commit.typed, commit.atSentenceStart)
-        user.reject(typed, commit.committed)
-        revertedWord = typed
-        dirty = true
+        revertedWord = normaliseForLearning(commit.typed, commit.atSentenceStart)
+        revertedTo = commit.committed
     }
 
     /** The user picked their own typed text from the strip: treat it as a word from now on. */
@@ -310,7 +312,14 @@ class SpatialEngine(
     @Synchronized
     fun discardPending() {
         pending = null
+        val typed = revertedWord
+        val corrected = revertedTo
+        if (typed != null && corrected != null) {
+            user.reject(typed, corrected)
+            dirty = true
+        }
         revertedWord = null
+        revertedTo = null
     }
 
     private fun learnFrom(commit: Commit) {
@@ -405,6 +414,7 @@ class SpatialEngine(
     fun reset(words: Boolean = true, touch: Boolean = true) {
         pending = null
         revertedWord = null
+        revertedTo = null
         if (words) user.reset()
         if (touch) {
             touchModels.values.forEach { it.reset() }
@@ -445,7 +455,7 @@ class SpatialEngine(
 
     companion object {
         private const val FILE_MAGIC = 0x46535544 // "FSUD"
-        private const val FILE_VERSION = 1
+        private const val FILE_VERSION = 2
 
         /** An unknown word within this many nats of a known one is not learned just from being typed. */
         private const val SUSPECT_MARGIN = 5f

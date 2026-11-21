@@ -32,7 +32,7 @@ class UserModel {
     private val words = HashMap<String, Entry>()
     private val pairs = HashMap<String, Float>()
     private val contextTotals = HashMap<String, Float>()
-    private val rejected = HashSet<String>()
+    private val rejected = HashMap<String, Int>()
     private var total = 0f
     private var version = 0
 
@@ -49,8 +49,13 @@ class UserModel {
 
     fun contextTotal(prevKey: String): Float = contextTotals[prevKey] ?: 0f
 
-    /** True if the user has undone a correction from [typedKey] to [correctedKey]. */
-    fun isRejected(typedKey: String, correctedKey: String): Boolean = rejected.contains(pairKey(typedKey, correctedKey))
+    /**
+     * True if the user has undone the correction from [typedKey] to [correctedKey] often enough that it should
+     * not be made any more. A single undo may be a slip of the finger; a second one is a pattern.
+     */
+    fun isRejected(typedKey: String, correctedKey: String): Boolean {
+        return (rejected[pairKey(typedKey, correctedKey)] ?: 0) >= REJECT_AFTER
+    }
 
     /** True if the user has said, by undoing a correction or by picking it verbatim, that [key] is a word. */
     fun isKept(key: String): Boolean = words[key]?.kept == true
@@ -103,9 +108,10 @@ class UserModel {
         if (total > DECAY_AT) decay()
     }
 
-    /** The user typed [typed], the keyboard changed it to [corrected], and the user changed it back. */
+    /** The user typed [typed], the keyboard changed it to [corrected], and the user undid that and then edited the word. */
     fun reject(typed: String, corrected: String) {
-        rejected.add(pairKey(foldWord(typed), foldWord(corrected)))
+        val key = pairKey(foldWord(typed), foldWord(corrected))
+        rejected[key] = (rejected[key] ?: 0) + 1
     }
 
     /** Marks [form] as a word the user wants left alone. */
@@ -171,7 +177,9 @@ class UserModel {
             out.writeUTF(key); out.writeFloat(count)
         }
         out.writeInt(rejected.size)
-        for (key in rejected) out.writeUTF(key)
+        for ((key, count) in rejected) {
+            out.writeUTF(key); out.writeInt(count)
+        }
     }
 
     fun read(input: DataInputStream) {
@@ -189,7 +197,7 @@ class UserModel {
             val ctx = key.substring(0, key.indexOf(SEP))
             contextTotals[ctx] = (contextTotals[ctx] ?: 0f) + count
         }
-        repeat(input.readInt()) { rejected.add(input.readUTF()) }
+        repeat(input.readInt()) { rejected[input.readUTF()] = input.readInt() }
         version++
     }
 
@@ -199,6 +207,7 @@ class UserModel {
         private const val UNIGRAM_SMOOTHING = 50f
         private const val CONTEXT_SMOOTHING = 15f
         private const val KEEP_BOOST = 3f
+        private const val REJECT_AFTER = 2
         private const val DECAY_AT = 40000f
         private const val MAX_WORD_LENGTH = 32
         private const val SEP = '\u0001'

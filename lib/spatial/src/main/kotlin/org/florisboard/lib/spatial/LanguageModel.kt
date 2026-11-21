@@ -51,11 +51,27 @@ class LanguageModel private constructor(
     val bigramCount: Int get() = bigramIds.size
 
     private val wordCache = arrayOfNulls<String>(size)
+    private val keyCache = arrayOfNulls<String>(size)
+
+    /** Number of letters from the root to each node. Children are stored after their parents. */
+    private val nodeDepth = ByteArray(nodeChar.size).also { depth ->
+        for (node in nodeChar.indices) {
+            val first = nodeFirstChild[node]
+            val d = (depth[node] + 1).toByte()
+            for (child in first until first + (nodeChildCount[node].toInt() and 0xFF)) depth[child] = d
+        }
+    }
 
     fun word(id: Int): String {
         wordCache[id]?.let { return it }
         val start = wordOffsets[id]
         return String(wordBlob, start, wordOffsets[id + 1] - start, Charsets.UTF_8).also { wordCache[id] = it }
+    }
+
+    /** The typing key of a word: [word] folded with [foldWord]. */
+    fun key(id: Int): String {
+        keyCache[id]?.let { return it }
+        return foldWord(word(id)).also { keyCache[id] = it }
     }
 
     fun isOffensive(id: Int): Boolean = flags[id].toInt() and FLAG_OFFENSIVE != 0
@@ -111,6 +127,15 @@ class LanguageModel private constructor(
     // --- Trie ---
 
     fun childCount(node: Int): Int = nodeChildCount[node].toInt() and 0xFF
+
+    /** How many letters [node] is away from the root. */
+    fun depth(node: Int): Int = nodeDepth[node].toInt()
+
+    /** Best unigram probability of any word at or below [node], in thousandths of a nat. */
+    fun maxLogPRaw(node: Int): Int = nodeMaxLogP[node].toInt()
+
+    /** Unigram probability of a word in the same units as [maxLogPRaw]. */
+    fun logPRaw(id: Int): Int = uniLogP[id].toInt()
 
     /** Best unigram probability of any word at or below [node]. */
     fun maxLogP(node: Int): Float = nodeMaxLogP[node] * SCALE
