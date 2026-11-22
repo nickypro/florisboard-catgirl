@@ -679,7 +679,11 @@ private class TextKeyboardLayoutController(
                         || (y > activeKey.visibleBounds.bottom + 0.35f * activeKey.visibleBounds.height)
                 }
                 if (left) {
+                    // A touch that was given to a neighbouring key and then moves away is a gesture on the key
+                    // actually under the finger (a swipe along the space bar, say): let it start over there.
+                    val restart = pointer.isAdopted && pointer.initialKey === activeKey
                     onTouchCancelInternal(event, pointer)
+                    if (restart) pointer.initialKey = null
                     onTouchDownInternal(event, pointer, fresh = false)
                 }
             }
