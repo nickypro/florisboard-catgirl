@@ -62,6 +62,53 @@ class LanguageModel private constructor(
         }
     }
 
+    /**
+     * Unigram probability of typing a word at or below each node, and how often each key follows each other key
+     * (see [pairLogP]). Both are derived once from the word list.
+     */
+    private val nodeMass = FloatArray(nodeChar.size)
+    private val pairLogP = FloatArray(PAIR_ROWS * PAIR_COLS)
+
+    init {
+        val pairs = DoubleArray(PAIR_ROWS * PAIR_COLS)
+        // Children come after their parents, so walking backwards sees every subtree before its root.
+        for (node in nodeChar.indices.reversed()) {
+            var own = 0.0
+            for (ti in nodeTermOffsets[node] until nodeTermOffsets[node + 1]) {
+                own += kotlin.math.exp((uniLogP[termWords[ti]] * SCALE).toDouble())
+            }
+            val row = if (node == ROOT) PAIR_START else pairIndex(nodeChar[node])
+            var total = own
+            val first = nodeFirstChild[node]
+            for (child in first until first + (nodeChildCount[node].toInt() and 0xFF)) {
+                total += nodeMass[child]
+                val col = pairIndex(nodeChar[child])
+                if (row >= 0 && col >= 0) pairs[row * PAIR_COLS + col] += nodeMass[child].toDouble()
+            }
+            if (row >= 0) pairs[row * PAIR_COLS + PAIR_END] += own
+            nodeMass[node] = total.toFloat()
+        }
+        for (row in 0 until PAIR_ROWS) {
+            var sum = 0.0
+            for (col in 0 until PAIR_COLS) sum += pairs[row * PAIR_COLS + col]
+            for (col in 0 until PAIR_COLS) {
+                // A little smoothing: no pair of keys is impossible.
+                val p = (pairs[row * PAIR_COLS + col] + 1e-4 * sum.coerceAtLeast(1e-9)) / (sum.coerceAtLeast(1e-9) * (1.0 + 1e-4 * PAIR_COLS))
+                pairLogP[row * PAIR_COLS + col] = kotlin.math.ln(p).toFloat()
+            }
+        }
+    }
+
+    /** Unigram probability that a word is typed with the letters leading to [node] as its beginning. */
+    fun mass(node: Int): Float = nodeMass[node]
+
+    /**
+     * Log probability that key [next] follows key [prev] inside a word, from letter pairs alone. [prev] is a key
+     * index (see [pairIndex]) or [PAIR_START] for the first letter; [next] is a key index or [PAIR_END] for the
+     * word ending.
+     */
+    fun pairLogP(prev: Int, next: Int): Float = pairLogP[prev * PAIR_COLS + next]
+
     fun word(id: Int): String {
         wordCache[id]?.let { return it }
         val start = wordOffsets[id]
@@ -197,6 +244,19 @@ class LanguageModel private constructor(
         const val UNK = 1
         const val ROOT = 0
         const val FLAG_OFFENSIVE = 1
+
+        /** Rows and columns of the letter pair table: the 27 keys, then word start (rows) or word end (columns). */
+        const val PAIR_START = 27
+        const val PAIR_END = 27
+        private const val PAIR_ROWS = 28
+        private const val PAIR_COLS = 28
+
+        /** Index of a key in the letter pair table: a to z, then the apostrophe; -1 for anything else. */
+        fun pairIndex(char: Char): Int = when (char) {
+            in 'a'..'z' -> char - 'a'
+            '\'' -> 26
+            else -> -1
+        }
 
         private const val MAGIC = 0x4D4C5346
         private const val VERSION = 1

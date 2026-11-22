@@ -46,7 +46,33 @@ class TypistProfile(
     val skipApostropheRate: Float = 0.8f,
     /** Chance that a tap goes somewhere unrelated. */
     val strayRate: Float = 0.003f,
+    /**
+     * A second way of holding the phone: after every [gripWords] words the systematic offset switches between
+     * ([offsetX], [offsetY]) and ([altOffsetX], [altOffsetY]). Zero keeps one grip throughout.
+     */
+    val gripWords: Int = 0,
+    val altOffsetX: Float = 0f,
+    val altOffsetY: Float = 0f,
 )
+
+/**
+ * One finger movement of a simulated typist: where it landed and what it was for.
+ *
+ * @property intended The lowercase letter aimed at, or a space.
+ * @property positioned False for a character typed with no touch position (an apostrophe from the symbol layer).
+ * @property stray True if the finger went somewhere unrelated to its aim.
+ */
+class Aim(
+    val x: Float,
+    val y: Float,
+    val intended: Char,
+    val upper: Boolean = false,
+    val positioned: Boolean = true,
+    val stray: Boolean = false,
+)
+
+/** The finger movements for one word, or for two words and whatever happened to the space between them. */
+class AimedWords(val intended: List<String>, val aims: List<Aim>)
 
 /** What a simulated typist produced for one word, or for two words run together. */
 class TypedWord(
@@ -85,6 +111,91 @@ class Typist(
         }
         return TypedWord(listOf(word), taps)
     }
+
+    private var wordsTyped = 0
+    private val gripOffsetX: Float
+        get() = if (profile.gripWords > 0 && (wordsTyped / profile.gripWords) % 2 == 1) profile.altOffsetX else profile.offsetX
+    private val gripOffsetY: Float
+        get() = if (profile.gripWords > 0 && (wordsTyped / profile.gripWords) % 2 == 1) profile.altOffsetY else profile.offsetY
+
+    /**
+     * Like [type], but reports where the fingers went rather than what the keyboard made of it, and includes the
+     * space bar: a letter aimed at the bottom row can land on the bar, and with [next] given the space between the
+     * two words is a real tap that can land on a letter.
+     */
+    fun aim(word: String, next: String? = null): AimedWords {
+        val aims = ArrayList<Aim>()
+        aimInto(word, aims)
+        wordsTyped++
+        if (next == null) return AimedWords(listOf(word), aims)
+        if (rng.nextFloat() >= profile.missedSpaceRate) aims.add(spaceAim())
+        aimInto(next, aims)
+        wordsTyped++
+        return AimedWords(listOf(word, next), aims)
+    }
+
+    private fun aimInto(word: String, out: MutableList<Aim>) {
+        val chars = word.toMutableList()
+        var i = 0
+        while (i < chars.size - 1) {
+            if (chars[i].isLetter() && chars[i + 1].isLetter() && chars[i] != chars[i + 1] &&
+                rng.nextFloat() < profile.transposeRate
+            ) {
+                val tmp = chars[i]; chars[i] = chars[i + 1]; chars[i + 1] = tmp
+                i++
+            }
+            i++
+        }
+        for (ch in chars) {
+            if (ch == '\'') {
+                if (rng.nextFloat() >= profile.skipApostropheRate) out.add(Aim(Float.NaN, Float.NaN, '\'', positioned = false))
+                continue
+            }
+            val key = layout.indexOf(ch.lowercaseChar()).let { if (it < 0) null else layout.keys[it] }
+            if (key == null) {
+                out.add(Aim(Float.NaN, Float.NaN, ch, positioned = false))
+                continue
+            }
+            if (chars.size > 1 && rng.nextFloat() < profile.omitRate) continue
+            out.add(letterAim(key, ch.isUpperCase()))
+            if (rng.nextFloat() < profile.insertRate) out.add(letterAim(key, false))
+        }
+    }
+
+    private fun letterAim(key: KeyGeom, upper: Boolean): Aim {
+        while (true) {
+            if (rng.nextFloat() < profile.strayRate) {
+                val any = layout.keys[rng.nextInt(layout.keys.size)]
+                return Aim(any.centerX, any.centerY, key.char, upper, stray = true)
+            }
+            val pull = profile.thumbPull * Math.signum(centreX - key.centerX)
+            val x = key.centerX + layout.unitW *
+                (gripOffsetX + pull + keyOffsetX[key.char]!! + rng.nextGaussian().toFloat() * profile.sdX)
+            val y = key.centerY + layout.unitH *
+                (gripOffsetY + keyOffsetY[key.char]!! + rng.nextGaussian().toFloat() * profile.sdY)
+            // Landing on some other key (shift, a comma) or off the keyboard is noticed and tried again.
+            if (hitTest(x, y) != null || onSpaceBar(x, y)) return Aim(x, y, key.char, upper)
+        }
+    }
+
+    /** A tap meant for the space bar: anywhere along its middle, with this typist's vertical habits. */
+    private fun spaceAim(): Aim {
+        val mid = (layout.spaceLeft + layout.spaceRight) / 2f
+        val half = (layout.spaceRight - layout.spaceLeft) / 2f
+        while (true) {
+            val x = mid + (rng.nextFloat() * 2f - 1f) * 0.6f * half + layout.unitW * rng.nextGaussian().toFloat() * profile.sdX
+            val y = (layout.spaceTop + layout.spaceBottom) / 2f + layout.unitH *
+                (gripOffsetY + rng.nextGaussian().toFloat() * profile.sdY)
+            if (hitTest(x, y) != null || onSpaceBar(x, y)) return Aim(x, y, ' ')
+        }
+    }
+
+    fun onSpaceBar(x: Float, y: Float): Boolean {
+        return x >= layout.spaceLeft && x < layout.spaceRight && y >= layout.spaceTop && y < layout.spaceBottom
+    }
+
+    /** The character of the key under ([x], [y]): a letter, a space for the space bar, or null. */
+    fun keyAt(x: Float, y: Float): Char? = hitTest(x, y)?.char ?: if (onSpaceBar(x, y)) ' ' else null
 
     private fun typeInto(word: String, out: MutableList<Tap>) {
         val chars = word.toMutableList()

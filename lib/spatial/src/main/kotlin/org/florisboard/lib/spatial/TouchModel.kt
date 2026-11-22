@@ -64,8 +64,39 @@ class TouchModel {
     private val perKey = HashMap<Char, Stats>()
     private val global = Stats()
     private val space = Stats()
+
+    /**
+     * How far recent taps have been landing from where the long-term statistics expect them. Grip and posture
+     * change from one moment to the next (one thumb or two, lying down, walking), and that moves every tap by
+     * much the same amount; this follows such a change within a few words. It is not saved.
+     */
+    private val recent = Stats()
+
+    /** The last few taps on each key, for showing the user where their taps land. Not used for decoding. */
+    private class Trail {
+        val xy = FloatArray(2 * TRAIL_LENGTH)
+        var size = 0
+        var next = 0
+
+        fun add(dx: Float, dy: Float) {
+            xy[2 * next] = dx
+            xy[2 * next + 1] = dy
+            next = (next + 1) % TRAIL_LENGTH
+            if (size < TRAIL_LENGTH) size++
+        }
+    }
+
+    private val trails = HashMap<Char, Trail>()
     private var paramsCache = HashMap<Char, KeyParams>()
+    private var slowCache = HashMap<Char, KeyParams>()
     private var globalCache: KeyParams? = null
+
+    /** When false, [recent] is ignored: only the long-term statistics shape the model. */
+    var followRecent = true
+        set(value) {
+            field = value
+            invalidate()
+        }
 
     /** Number of taps this model has learned from (after decay). */
     val sampleCount: Float get() = global.n
@@ -79,6 +110,7 @@ class TouchModel {
 
     private fun invalidate() {
         paramsCache = HashMap()
+        slowCache = HashMap()
         globalCache = null
     }
 
@@ -96,6 +128,25 @@ class TouchModel {
     fun params(char: Char): KeyParams {
         if (!adaptationEnabled) return PRIOR
         paramsCache[char]?.let { return it }
+        val slow = slowParams(char)
+        val params = if (!followRecent || recent.n <= 0f) {
+            slow
+        } else {
+            val driftX = (recent.sx / (recent.n + RECENT_PRIOR)).coerceIn(-MAX_DRIFT, MAX_DRIFT)
+            val driftY = (recent.sy / (recent.n + RECENT_PRIOR)).coerceIn(-MAX_DRIFT, MAX_DRIFT)
+            KeyParams(
+                (slow.meanX + driftX).coerceIn(-MAX_MEAN, MAX_MEAN),
+                (slow.meanY + driftY).coerceIn(-MAX_MEAN, MAX_MEAN),
+                slow.sdX, slow.sdY,
+            )
+        }
+        paramsCache[char] = params
+        return params
+    }
+
+    /** The distribution for [char] from the long-term statistics alone. */
+    private fun slowParams(char: Char): KeyParams {
+        slowCache[char]?.let { return it }
         val g = globalParams()
         val s = perKey[char]
         val params = if (s == null || s.n <= 0f) {
@@ -107,7 +158,7 @@ class TouchModel {
             val varY = (KEY_VAR_PRIOR * g.sdY * g.sdY + sumSq(s.syy, s.sy, s.n, meanY)) / (KEY_VAR_PRIOR + s.n)
             KeyParams(meanX, meanY, sqrt(varX).coerceIn(MIN_SD, MAX_SD), sqrt(varY).coerceIn(MIN_SD, MAX_SD))
         }
-        paramsCache[char] = params
+        slowCache[char] = params
         return params
     }
 
@@ -116,13 +167,7 @@ class TouchModel {
      * tap from being treated as impossible.
      */
     fun logDensity(layout: KeyLayout, key: KeyGeom, x: Float, y: Float): Float {
-        val p = params(key.char)
-        val dx = (x - key.centerX) / layout.unitW - p.meanX
-        val dy = (y - key.centerY) / layout.unitH - p.meanY
-        val zx = dx / p.sdX
-        val zy = dy / p.sdY
-        val logN = -0.5f * (zx * zx + zy * zy) - ln(2f * PI.toFloat() * p.sdX * p.sdY)
-        return robust(logN)
+        return keyLogDensity(layout, key, x, y, params(key.char))
     }
 
     /**
@@ -132,28 +177,30 @@ class TouchModel {
      */
     fun logDensitySpace(layout: KeyLayout, x: Float, y: Float): Float {
         if (!layout.hasSpace) return OUTLIER_FLOOR
+        return spaceLogDensity(layout, x, y, spaceParams())
+    }
+
+    /** The distribution of space bar taps: only the vertical centre and the spreads mean anything. */
+    private fun spaceParams(): KeyParams {
         val g = if (adaptationEnabled) globalParams() else PRIOR
-        val sdX = g.sdX.coerceIn(MIN_SD, MAX_SD)
-        val sdY = g.sdY.coerceIn(MIN_SD, MAX_SD)
-        val innerLeft = layout.spaceLeft + 0.5f * layout.unitW
-        val innerRight = layout.spaceRight - 0.5f * layout.unitW
-        val dxPx = when {
-            x < innerLeft -> x - innerLeft
-            x > innerRight -> x - innerRight
-            else -> 0f
-        }
-        val spaceMeanY = if (adaptationEnabled && space.n > 0f) {
+        var meanY = if (adaptationEnabled && space.n > 0f) {
             (KEY_MEAN_PRIOR * g.meanY + space.sy) / (KEY_MEAN_PRIOR + space.n)
         } else {
             g.meanY
         }
-        val dx = dxPx / layout.unitW
-        val dy = (y - (layout.spaceTop + layout.spaceBottom) / 2f) / layout.unitH - spaceMeanY
-        val zx = dx / sdX
-        val zy = dy / sdY
-        val innerWidth = ((innerRight - innerLeft) / layout.unitW).coerceAtLeast(0f)
-        val logNorm = ln(2f * PI.toFloat() * sdX * sdY) + ln(1f + innerWidth / (sqrt(2f * PI.toFloat()) * sdX))
-        return robust(-0.5f * (zx * zx + zy * zy) - logNorm)
+        if (adaptationEnabled && followRecent && recent.n > 0f) {
+            meanY += (recent.sy / (recent.n + RECENT_PRIOR)).coerceIn(-MAX_DRIFT, MAX_DRIFT)
+        }
+        return KeyParams(0f, meanY.coerceIn(-MAX_MEAN, MAX_MEAN), g.sdX.coerceIn(MIN_SD, MAX_SD), g.sdY.coerceIn(MIN_SD, MAX_SD))
+    }
+
+    /** An unchanging copy of the fitted distributions, for readers on other threads. */
+    fun freeze(): FrozenTouch {
+        val keys = Array(Decoder.KEY_COUNT) { params(if (it < 26) 'a' + it else '\'') }
+        val other = if (adaptationEnabled) globalParams().let {
+            KeyParams(it.meanX, it.meanY, it.sdX.coerceIn(MIN_SD, MAX_SD), it.sdY.coerceIn(MIN_SD, MAX_SD))
+        } else PRIOR
+        return FrozenTouch(keys, other, spaceParams())
     }
 
     /** Records a confirmed tap: the user meant [key] and touched ([x], [y]). A negative [weight] takes one back. */
@@ -162,6 +209,13 @@ class TouchModel {
         val dy = (y - key.centerY) / layout.unitH
         // A tap more than a key and a half away says nothing about how this user aims at this key.
         if (dx * dx + dy * dy > MAX_LEARN_DIST * MAX_LEARN_DIST) return
+        if (weight > 0f) {
+            trails.getOrPut(key.char) { Trail() }.add(dx, dy)
+            // Measured against what the long-term statistics expected before this tap is added to them.
+            val expected = if (adaptationEnabled) slowParams(key.char) else PRIOR
+            recent.scale(RECENT_DECAY)
+            recent.add(dx - expected.meanX, dy - expected.meanY, weight)
+        }
         val s = perKey.getOrPut(key.char) { Stats() }
         s.add(dx, dy, weight)
         global.add(dx, dy, weight)
@@ -187,12 +241,33 @@ class TouchModel {
         perKey.clear()
         global.clear()
         space.clear()
+        recent.clear()
+        trails.clear()
+        invalidate()
+    }
+
+    /** Forgets the short-term offset, for when the keyboard is put away and the next grip may differ. */
+    fun resetRecent() {
+        recent.clear()
         invalidate()
     }
 
     /** Per-key sample counts and fitted parameters, for display. */
     fun snapshot(): Map<Char, Pair<Float, KeyParams>> {
         return perKey.mapValues { (char, stats) -> stats.n to params(char) }
+    }
+
+    /**
+     * The most recent taps on each key, oldest first, as offsets from the key centre in key units: x and y
+     * alternating.
+     */
+    fun recentTaps(): Map<Char, FloatArray> {
+        return trails.mapValues { (_, trail) ->
+            FloatArray(2 * trail.size) { i ->
+                val tap = (trail.next - trail.size + i / 2 + TRAIL_LENGTH) % TRAIL_LENGTH
+                trail.xy[2 * tap + i % 2]
+            }
+        }
     }
 
     fun write(out: DataOutputStream) {
@@ -203,9 +278,17 @@ class TouchModel {
         }
         writeStats(out, global)
         writeStats(out, space)
+        val taps = recentTaps()
+        out.writeInt(taps.size)
+        for ((char, xy) in taps) {
+            out.writeChar(char.code)
+            out.writeInt(xy.size / 2)
+            for (v in xy) out.writeFloat(v)
+        }
     }
 
-    fun read(input: DataInputStream) {
+    /** @param withTrails False for data written before recent taps were stored. */
+    fun read(input: DataInputStream, withTrails: Boolean = true) {
         reset()
         repeat(input.readInt()) {
             val char = input.readChar()
@@ -213,6 +296,14 @@ class TouchModel {
         }
         copyInto(global, readStats(input))
         copyInto(space, readStats(input))
+        if (withTrails) {
+            repeat(input.readInt()) {
+                val char = input.readChar()
+                val trail = Trail()
+                repeat(input.readInt()) { trail.add(input.readFloat(), input.readFloat()) }
+                trails[char] = trail
+            }
+        }
         invalidate()
     }
 
@@ -252,6 +343,13 @@ class TouchModel {
         private const val KEY_DECAY_AT = 600f
         private const val GLOBAL_DECAY_AT = 6000f
 
+        // The short-term offset: each tap fades the ones before it by this factor (a memory of about 25 taps),
+        // and the estimate is held back as if this many taps had landed exactly where expected.
+        private const val RECENT_DECAY = 0.96f
+        private const val RECENT_PRIOR = 6f
+        private const val MAX_DRIFT = 0.3f
+        private const val TRAIL_LENGTH = 16
+
         /** Share of taps assumed to be strays that land anywhere on the keyboard. */
         private const val OUTLIER_RATE = 0.006f
         private const val KEYBOARD_AREA = 40f
@@ -262,9 +360,61 @@ class TouchModel {
             return ln((1f - OUTLIER_RATE) * exp(logN) + OUTLIER_DENSITY)
         }
 
+        internal fun keyLogDensity(layout: KeyLayout, key: KeyGeom, x: Float, y: Float, p: KeyParams): Float {
+            val dx = (x - key.centerX) / layout.unitW - p.meanX
+            val dy = (y - key.centerY) / layout.unitH - p.meanY
+            val zx = dx / p.sdX
+            val zy = dy / p.sdY
+            return robust(-0.5f * (zx * zx + zy * zy) - ln(2f * PI.toFloat() * p.sdX * p.sdY))
+        }
+
+        internal fun spaceLogDensity(layout: KeyLayout, x: Float, y: Float, p: KeyParams): Float {
+            val innerLeft = layout.spaceLeft + 0.5f * layout.unitW
+            val innerRight = layout.spaceRight - 0.5f * layout.unitW
+            val dxPx = when {
+                x < innerLeft -> x - innerLeft
+                x > innerRight -> x - innerRight
+                else -> 0f
+            }
+            val dx = dxPx / layout.unitW
+            val dy = (y - (layout.spaceTop + layout.spaceBottom) / 2f) / layout.unitH - p.meanY
+            val zx = dx / p.sdX
+            val zy = dy / p.sdY
+            val innerWidth = ((innerRight - innerLeft) / layout.unitW).coerceAtLeast(0f)
+            val logNorm = ln(2f * PI.toFloat() * p.sdX * p.sdY) + ln(1f + innerWidth / (sqrt(2f * PI.toFloat()) * p.sdX))
+            return robust(-0.5f * (zx * zx + zy * zy) - logNorm)
+        }
+
+        /** The distributions of a model that has learned nothing. */
+        val UNLEARNED: FrozenTouch get() = FrozenTouch(Array(Decoder.KEY_COUNT) { PRIOR }, PRIOR, PRIOR)
+
         /** Sum of squared deviations from [mean], from running sums. */
         private fun sumSq(sqSum: Float, sum: Float, n: Float, mean: Float): Float {
             return (sqSum - 2f * mean * sum + n * mean * mean).coerceAtLeast(0f)
         }
+    }
+}
+
+/**
+ * The fitted distributions of a [TouchModel] at one moment. Nothing in it changes, so the keyboard's touch handling
+ * can read it while the model itself is being updated on another thread.
+ */
+class FrozenTouch internal constructor(
+    private val keys: Array<TouchModel.KeyParams>,
+    private val other: TouchModel.KeyParams,
+    private val space: TouchModel.KeyParams,
+) {
+    fun params(char: Char): TouchModel.KeyParams {
+        val k = Decoder.keyIndex(char)
+        return if (k >= 0) keys[k] else other
+    }
+
+    fun logDensity(layout: KeyLayout, key: KeyGeom, x: Float, y: Float): Float {
+        return TouchModel.keyLogDensity(layout, key, x, y, params(key.char))
+    }
+
+    fun logDensitySpace(layout: KeyLayout, x: Float, y: Float): Float {
+        if (!layout.hasSpace) return TouchModel.OUTLIER_FLOOR
+        return TouchModel.spaceLogDensity(layout, x, y, space)
     }
 }

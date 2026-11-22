@@ -244,6 +244,25 @@ fun applyOverride(e: SpatialEngine, k: String, v: String) {
         "beamSize" -> e.decoderConfig.beamSize = v.toInt()
         "beamDelta" -> e.decoderConfig.beamDelta = v.toFloat()
         "wildMatchCost" -> e.decoderConfig.wildMatchCost = v.toFloat()
+        "followRecent" -> e.config.followRecent = v.toBoolean()
+        "useTouch" -> e.resolverConfig.useTouch = v.toBoolean()
+        "useLanguage" -> e.resolverConfig.useLanguage = v.toBoolean()
+        "languageWeight" -> e.resolverConfig.languageWeight = v.toFloat()
+        "pairWeight" -> e.resolverConfig.pairWeight = v.toFloat()
+        "floor" -> e.resolverConfig.floor = v.toFloat()
+        "anchor" -> { e.resolverConfig.anchorX = v.toFloat(); e.resolverConfig.anchorY = v.toFloat() }
+        "reach" -> { e.resolverConfig.reachX = v.toFloat(); e.resolverConfig.reachY = v.toFloat() }
+        // The strip along each edge of a key that is open to question; the rest of the key is the anchor.
+        "zone" -> {
+            val z = v.toFloat()
+            e.resolverConfig.reachX = z; e.resolverConfig.reachY = z
+            e.resolverConfig.anchorX = 0.5f - z; e.resolverConfig.anchorY = 0.5f - z
+        }
+        "margin" -> e.resolverConfig.margin = v.toFloat()
+        "rescueFromSpace" -> e.resolverConfig.rescueFromSpace = v.toBoolean()
+        "spaceReach" -> e.resolverConfig.spaceReach = v.toFloat()
+        "spaceMargin" -> e.resolverConfig.spaceMargin = v.toFloat()
+        "topWords" -> e.resolverConfig.topWords = v.toInt()
         else -> error("unknown override $k")
     }
 }
@@ -360,6 +379,64 @@ fun main(args: Array<String>) {
             for (v in dims[i].second) rec(i + 1, chosen + (dims[i].first to v))
         }
         rec(0, emptyList())
+    }
+    val gripProfile = TypistProfile("grip-changes", sdX = 0.20f, sdY = 0.20f, offsetX = -0.10f, offsetY = 0.02f,
+        gripWords = 150, altOffsetX = 0.14f, altOffsetY = 0.18f)
+    if (mode == "keys" || mode == "keysweep" || mode == "keyex" || mode == "grip" || mode == "keysoov") {
+        val keys = KeyEvaluator(lm, layout)
+        val skip = 4000
+        fun go(profile: TypistProfile, label: String, resolve: Boolean, learn: Boolean, cfg: (SpatialEngine) -> Unit = {}): KeyStats {
+            val st = keys.run(engine(cfg), Typist(layout, profile, 11), lines, resolve, learn, skipWords = skip)
+            println(st.line("${profile.name} / $label"))
+            return st
+        }
+        if (mode == "keys") {
+            for (profile in PROFILES + gripProfile) {
+                go(profile, "plain keys", false, false)
+                go(profile, "likely letters", true, false) { it.resolverConfig.useTouch = false }
+                go(profile, "plain keys, learning", false, true)
+                go(profile, "thumb positions, learning", true, true) { it.resolverConfig.useLanguage = false }
+                go(profile, "both, learning", true, true)
+            }
+        }
+        if (mode == "grip") {
+            for (profile in listOf(gripProfile, PROFILES[1], PROFILES[3])) {
+                go(profile, "plain keys, learning", false, true)
+                go(profile, "plain keys, slow learning only", false, true) { it.config.followRecent = false }
+                go(profile, "both, learning", true, true)
+                go(profile, "both, slow learning only", true, true) { it.config.followRecent = false }
+            }
+        }
+        if (mode == "keyex") {
+            val st = go(PROFILES[1], "both, learning", true, true)
+            for ((kind, list) in st.examples.toSortedMap()) {
+                println("--- $kind")
+                list.forEach { println("   $it") }
+            }
+        }
+        if (mode == "keysoov" || mode == "keys") {
+            val oov = File(args[4]).readLines().filter { !it.startsWith("#") }.flatMap { it.split(' ') }
+            for (profile in listOf(PROFILES[0], PROFILES[1], PROFILES[2])) {
+                println(keys.unknownWords(engine(), profile, oov, lines, resolve = false))
+                println(keys.unknownWords(engine { it.resolverConfig.useTouch = false }, profile, oov, lines, resolve = true))
+            }
+        }
+        if (mode == "keysweep") {
+            val spec = System.getenv("SWEEP") ?: "anchor=0.2:0.25:0.3;margin=0:0.5:1"
+            val dims = spec.split(';').map { d -> d.substringBefore('=') to d.substringAfter('=').split(':') }
+            val oov = File(args[4]).readLines().filter { !it.startsWith("#") }.flatMap { it.split(' ') }
+            val profile = PROFILES.firstOrNull { it.name == System.getenv("PROFILE") } ?: PROFILES[1]
+            fun rec(i: Int, chosen: List<Pair<String, String>>) {
+                if (i == dims.size) {
+                    val cfg = { e: SpatialEngine -> for ((k, v) in chosen) applyOverride(e, k, v) }
+                    go(profile, chosen.joinToString(" ") { "${it.first}=${it.second}" }, true, true, cfg)
+                    println("      " + keys.unknownWords(engine(cfg), profile, oov, lines, resolve = true))
+                    return
+                }
+                for (v in dims[i].second) rec(i + 1, chosen + (dims[i].first to v))
+            }
+            rec(0, emptyList())
+        }
     }
     if (mode == "timing") {
         // Warm up, then time decoding after every keystroke.

@@ -52,6 +52,9 @@ class EngineConfig {
 
     /** Whether the user's own words and word pairs are learned. Needs [learning]. */
     var learnWords = true
+
+    /** Whether the touch model also follows short-term shifts in where taps land (a change of grip, say). */
+    var followRecent = true
 }
 
 /** One entry for the suggestion strip. */
@@ -88,6 +91,17 @@ class SpatialEngine(
     private val decoders = HashMap<String, Decoder>()
     val decoderConfig = DecoderConfig()
 
+    /** Chooses the key for each tap as it lands; see [resolveKey]. */
+    private val resolver = KeyResolver(lm)
+    val resolverConfig: ResolverConfig get() = resolver.config
+
+    /** Copies of the touch models for [resolveKey], which must not wait for a decode. Replaced, never changed. */
+    @Volatile
+    private var frozenTouch: Map<String, FrozenTouch> = emptyMap()
+    private var userOovVersion = -1
+    private var publishesSinceWords = 0
+    private var userOov: List<Map.Entry<String, UserModel.Entry>> = emptyList()
+
     private var pending: Commit? = null
     private var revertedWord: String? = null
     private var revertedTo: String? = null
@@ -112,8 +126,76 @@ class SpatialEngine(
     )
 
     private fun touchModel(layout: KeyLayout): TouchModel {
-        return touchModels.getOrPut(layout.profileId) { TouchModel() }
-            .also { it.adaptationEnabled = config.learning && config.learnTouch }
+        return touchModels.getOrPut(layout.profileId) { TouchModel() }.also { configure(it) }
+    }
+
+    private fun configure(model: TouchModel) {
+        val adapt = config.learning && config.learnTouch
+        if (model.adaptationEnabled != adapt) model.adaptationEnabled = adapt
+        if (model.followRecent != config.followRecent) model.followRecent = config.followRecent
+    }
+
+    /**
+     * Makes what the touch models and the user model have learned visible to [resolveKey].
+     *
+     * The touch models are copied every time, which is cheap. The list of learned words is rebuilt only when
+     * [words] asks for it or every so many calls: going through everything the user has ever typed after each
+     * word would cost more than a slightly stale list does.
+     */
+    private fun publish(words: Boolean = true) {
+        val touch = HashMap<String, FrozenTouch>()
+        for ((id, model) in touchModels) {
+            configure(model)
+            touch[id] = model.freeze()
+        }
+        frozenTouch = touch
+        if (!words && ++publishesSinceWords < WORDS_PUBLISH_EVERY) return
+        publishesSinceWords = 0
+        if (userOovVersion != user.wordsVersion) {
+            userOov = user.entries().filter { lm.idsForKey(it.key).isEmpty() }
+            userOovVersion = user.wordsVersion
+        }
+        val total = user.totalCount
+        resolver.userWeight = if (config.learning && config.learnWords) user.weight() else 0f
+        resolver.userWords = if (total <= 0f) emptyList() else userOov.mapNotNull { (key, entry) ->
+            if (entry.kept || entry.count >= Decoder.KNOWN_AFTER) KeyResolver.UserWord(key, entry.count / total) else null
+        }
+    }
+
+    /**
+     * Decides which key a tap that has just landed should type, before anything is put in the editor.
+     *
+     * A tap well inside a key types that key. A tap near an edge goes to whichever nearby key explains it best,
+     * given where this user's taps usually land and which letters are likely to come next. See [KeyResolver].
+     *
+     * Does not wait for other engine calls, so it is safe on the thread that handles touches.
+     *
+     * @param hit The key under the finger: a lowercase letter, a space for the space bar, null for anything else.
+     * @param typedSoFar The letters of the word being typed.
+     * @param textBefore Editor text in front of that word.
+     * @return The character to type: [hit], or the letter of a neighbouring key.
+     */
+    fun resolveKey(
+        layout: KeyLayout,
+        x: Float,
+        y: Float,
+        hit: Char?,
+        typedSoFar: CharSequence,
+        textBefore: CharSequence,
+    ): Char? {
+        val cfg = resolver.config
+        if (!cfg.enabled || hit == null) return hit
+        if (resolver.isSettled(layout, x, y, hit)) return hit
+        val touch = (if (config.learning && config.learnTouch) frozenTouch[layout.profileId] else null)
+            ?: TouchModel.UNLEARNED
+        val prior = if (cfg.useLanguage) resolver.prior(typedSoFar, contextOf(textBefore)) else null
+        return resolver.resolve(layout, touch, x, y, hit, prior)
+    }
+
+    /** How likely each key is to come next; for display. Indices as [Decoder.keyIndex], then the word ending. */
+    fun nextKeyChances(typedSoFar: CharSequence, textBefore: CharSequence): FloatArray? {
+        val prior = resolver.prior(typedSoFar, contextOf(textBefore)) ?: return null
+        return FloatArray(prior.logP.size) { exp(prior.logP[it]) }
     }
 
     private fun decoder(layout: KeyLayout): Decoder {
@@ -122,7 +204,9 @@ class SpatialEngine(
 
     /** Builds the language model context from the text in front of the word being typed. */
     @Synchronized
-    fun contextFor(textBefore: CharSequence): DecodeContext {
+    fun contextFor(textBefore: CharSequence): DecodeContext = contextOf(textBefore)
+
+    private fun contextOf(textBefore: CharSequence): DecodeContext {
         var i = textBefore.length - 1
         while (i >= 0 && isTransparent(textBefore[i])) i--
         if (i < 0 || isSentenceEnd(textBefore[i])) return DecodeContext.SentenceStart
@@ -288,12 +372,42 @@ class SpatialEngine(
         revertedTo = commit.committed
     }
 
+    /**
+     * The user asked outright for [typed] to be put back in place of a correction. Unlike [revertLast] there is
+     * nothing left to wait for: the word is kept from now on.
+     */
+    @Synchronized
+    fun restoreAndKeep(typed: String) {
+        val commit = pending
+        var word = typed
+        if (commit != null && commit.corrected && commit.typed == typed) {
+            pending = null
+            word = normaliseForLearning(typed, commit.atSentenceStart)
+        }
+        revertedWord = null
+        revertedTo = null
+        if (!config.learning || !config.learnWords) return
+        user.keep(word)
+        dirty = true
+        publish()
+    }
+
     /** The user picked their own typed text from the strip: treat it as a word from now on. */
     @Synchronized
     fun keepWord(word: String) {
         if (!config.learning || !config.learnWords) return
         user.keep(word)
         dirty = true
+        publish()
+    }
+
+    /** The keyboard was put away. The next time it comes up the phone may be held differently. */
+    @Synchronized
+    fun endSession() {
+        flush()
+        touchModels.values.forEach { it.resetRecent() }
+        decoders.values.forEach { it.touchModelVersion++ }
+        publish()
     }
 
     /** Removes a word from what the engine has learned. */
@@ -323,6 +437,11 @@ class SpatialEngine(
     }
 
     private fun learnFrom(commit: Commit) {
+        learnUnpublished(commit)
+        publish(words = false)
+    }
+
+    private fun learnUnpublished(commit: Commit) {
         // Learning a string that is probably a typo would teach the keyboard to stop fixing it.
         if (commit.suspect) return
         val words = commit.committed.split(' ').filter { it.isNotEmpty() }
@@ -409,6 +528,10 @@ class SpatialEngine(
         return id to touchModels.getValue(id).snapshot()
     }
 
+    /** The most recent taps on each key of the layout [profileId]; see [TouchModel.recentTaps]. */
+    @Synchronized
+    fun recentTaps(profileId: String): Map<Char, FloatArray> = touchModels[profileId]?.recentTaps() ?: emptyMap()
+
     /** Forgets everything learned. */
     @Synchronized
     fun reset(words: Boolean = true, touch: Boolean = true) {
@@ -421,6 +544,7 @@ class SpatialEngine(
             decoders.values.forEach { it.touchModelVersion++ }
         }
         dirty = true
+        publish()
     }
 
     @Synchronized
@@ -442,20 +566,25 @@ class SpatialEngine(
     @Synchronized
     fun load(stream: InputStream) {
         val input = DataInputStream(stream.buffered())
-        if (input.readInt() != FILE_MAGIC || input.readInt() != FILE_VERSION) return
+        if (input.readInt() != FILE_MAGIC) return
+        val version = input.readInt()
+        if (version != FILE_VERSION && version != FILE_VERSION_NO_TRAILS) return
         user.read(input)
         touchModels.clear()
         decoders.clear()
         repeat(input.readInt()) {
             val id = input.readUTF()
-            touchModels[id] = TouchModel().also { it.read(input) }
+            touchModels[id] = TouchModel().also { it.read(input, withTrails = version >= FILE_VERSION) }
         }
         dirty = false
+        publish()
     }
 
     companion object {
         private const val FILE_MAGIC = 0x46535544 // "FSUD"
-        private const val FILE_VERSION = 2
+        private const val FILE_VERSION = 3
+        private const val FILE_VERSION_NO_TRAILS = 2
+        private const val WORDS_PUBLISH_EVERY = 40
 
         /** An unknown word within this many nats of a known one is not learned just from being typed. */
         private const val SUSPECT_MARGIN = 5f
