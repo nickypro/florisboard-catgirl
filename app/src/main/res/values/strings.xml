@@ -478,6 +478,10 @@
     <string name="pref__spatial__fix_capitalization__summary" comment="Preference summary">Capitalizes words such as \"I\" and \"Monday\" when typed in lowercase</string>
     <string name="pref__spatial__next_word_prediction__label" comment="Preference title">Next-word predictions</string>
     <string name="pref__spatial__next_word_prediction__summary" comment="Preference summary">Suggests likely next words before you start typing</string>
+    <string name="pref__spatial__adaptive_targets__label" comment="Preference title">Smart key targets</string>
+    <string name="pref__spatial__adaptive_targets__summary" comment="Preference summary">Edge taps go to the likelier letter; a key\'s middle always types it</string>
+    <string name="pref__spatial__show_likely_keys__label" comment="Preference title">Show likely letters</string>
+    <string name="pref__spatial__show_likely_keys__summary" comment="Preference summary">Lights up the keys most likely to come next as you type</string>
     <string name="pref__spatial__learn_touch__label" comment="Preference title">Adapt to my typing</string>
     <string name="pref__spatial__learn_touch__summary" comment="Preference summary">Learns where your fingers actually land on each key. Never leaves this device</string>
     <string name="pref__spatial__learn_words__label" comment="Preference title">Learn my words</string>
@@ -486,7 +490,7 @@
     <string name="pref__spatial__learned_data__summary" comment="Preference summary. Both placeholders are numbers">{words} words and {taps} taps learned. Tap to view or erase</string>
     <string name="pref__spatial__learned_data__loading" comment="Preference summary shown before the model is loaded">Nothing loaded yet. Open the keyboard once to load it</string>
     <string name="pref__spatial__learned_data__summary_short" comment="Preference summary. Both placeholders are numbers">{words} words and {taps} taps learned</string>
-    <string name="pref__spatial__learned_data__map_caption" comment="Caption below a drawing of the keyboard">Each mark shows where your taps on that key tend to land and how scattered they are.</string>
+    <string name="pref__spatial__learned_data__map_caption" comment="Caption below a drawing of the keyboard">Dots are your latest taps on each key. The shading shows where taps for that key usually land.</string>
     <string name="pref__spatial__learned_data__reset_message" comment="Dialog message">Delete erases everything the keyboard has learned about where your taps land and which words you use.</string>
     <string name="enum__autocorrect_level__conservative" comment="Enum value label">Conservative</string>
     <string name="enum__autocorrect_level__conservative__description" comment="Enum value description">Only corrects when it is very sure. Unknown words are mostly left alone</string>

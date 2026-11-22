@@ -19,7 +19,15 @@ package dev.patrickgold.florisboard.ime.smartbar
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
@@ -60,6 +68,7 @@ import org.florisboard.lib.snygg.ui.SnyggIcon
 import org.florisboard.lib.snygg.ui.SnyggRow
 import org.florisboard.lib.snygg.ui.SnyggSpacer
 import org.florisboard.lib.snygg.ui.SnyggText
+import org.florisboard.lib.snygg.ui.rememberSnyggThemeQuery
 
 val CandidatesRowScrollbarHeight = 2.dp
 
@@ -205,6 +214,7 @@ private fun CandidateItem(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             val isVerbatim = candidate is WordSuggestionCandidate && candidate.isVerbatim
+            val isRevert = candidate is WordSuggestionCandidate && candidate.isRevert
             // Themes can style the pending correction through the auto-commit attribute; bold is the fallback
             // for themes that do not.
             ProvideTextStyle(
@@ -214,12 +224,38 @@ private fun CandidateItem(
                     LocalTextStyle.current
                 }
             ) {
-                SnyggText(
-                    elementName = "$elementName-text",
-                    attributes = attributes,
-                    selector = selector,
-                    text = if (isVerbatim) "\u201C${candidate.text}\u201D" else candidate.text.toString(),
-                )
+                if (isRevert) {
+                    // The word as typed before it was corrected, on a pill with an undo mark: tap to put it back.
+                    val tint = rememberSnyggThemeQuery("$elementName-text", attributes, selector)
+                        .foreground(default = Color.Gray)
+                    Row(
+                        modifier = Modifier
+                            .background(tint.copy(alpha = 0.16f), RoundedCornerShape(50))
+                            .padding(horizontal = 10.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SnyggText(
+                            elementName = "$elementName-text",
+                            attributes = attributes,
+                            selector = selector,
+                            text = candidate.text.toString(),
+                        )
+                        SnyggIcon(
+                            elementName = "$elementName-text",
+                            attributes = attributes,
+                            selector = selector,
+                            modifier = Modifier.padding(start = 4.dp).size(16.dp),
+                            imageVector = Icons.AutoMirrored.Filled.Undo,
+                        )
+                    }
+                } else {
+                    SnyggText(
+                        elementName = "$elementName-text",
+                        attributes = attributes,
+                        selector = selector,
+                        text = if (isVerbatim) "\u201C${candidate.text}\u201D" else candidate.text.toString(),
+                    )
+                }
             }
             if (candidate.secondaryText != null) {
                 SnyggText(

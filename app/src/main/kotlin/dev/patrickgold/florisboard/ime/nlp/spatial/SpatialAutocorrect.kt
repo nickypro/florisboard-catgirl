@@ -16,6 +16,7 @@
 package dev.patrickgold.florisboard.ime.nlp.spatial
 
 import android.content.Context
+import android.os.Process
 import android.util.Log
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
 import dev.patrickgold.florisboard.ime.editor.EditorContent
@@ -27,12 +28,16 @@ import dev.patrickgold.florisboard.ime.smartbar.CandidatesDisplayMode
 import dev.patrickgold.florisboard.ime.text.key.KeyCode
 import dev.patrickgold.florisboard.ime.text.key.KeyType
 import dev.patrickgold.florisboard.ime.text.key.KeyVariation
+import dev.patrickgold.florisboard.editorInstance
+import dev.patrickgold.florisboard.ime.text.keyboard.TextKey
 import dev.patrickgold.florisboard.ime.text.keyboard.TextKeyboard
 import dev.patrickgold.florisboard.keyboardManager
 import dev.patrickgold.florisboard.lib.devtools.flogError
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.florisboard.lib.spatial.EngineStats
 import org.florisboard.lib.spatial.KeyGeom
@@ -61,6 +66,7 @@ class SpatialAutocorrect(context: Context) {
     private val appContext = context.applicationContext
     private val prefs by FlorisPreferenceStore
     private val keyboardManager by appContext.keyboardManager()
+    private val editorInstance by appContext.editorInstance()
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
     @Volatile
@@ -91,9 +97,19 @@ class SpatialAutocorrect(context: Context) {
 
     private val trace = ArrayList<Entry>()
     private var pendingTouch: PendingTouch? = null
+
+    @Volatile
     private var revertible: Revertible? = null
 
     private class CachedLayout(val layout: KeyLayout?)
+
+    private val _likelyKeys = MutableStateFlow<FloatArray?>(null)
+
+    /**
+     * How likely each letter key (a to z, by index) is to be pressed next, for the keyboard to show when the user
+     * has asked to see it. Null when there is nothing to show.
+     */
+    val likelyKeys = _likelyKeys.asStateFlow()
 
     private val layouts = HashMap<Long, CachedLayout>()
     private var lastLayout: KeyLayout? = null
@@ -105,6 +121,11 @@ class SpatialAutocorrect(context: Context) {
     fun ensureLoaded() {
         if (!loadStarted.compareAndSet(false, true)) return
         scope.launch(Dispatchers.IO) {
+            // Loading and warming up take a while and all of a core. The keyboard is usable without the engine,
+            // so this must never compete with the thread that handles key presses.
+            val thread = Process.myTid()
+            val priority = Process.getThreadPriority(thread)
+            Process.setThreadPriority(thread, Process.THREAD_PRIORITY_BACKGROUND)
             try {
                 val start = System.currentTimeMillis()
                 val model = appContext.assets.open(MODEL_ASSET).use { LanguageModel.load(it) }
@@ -125,6 +146,9 @@ class SpatialAutocorrect(context: Context) {
             } catch (e: Exception) {
                 flogError { "Could not load the spatial autocorrect model: $e" }
                 loadStarted.set(false)
+            } finally {
+                // The thread belongs to a shared pool: hand it back as it was.
+                Process.setThreadPriority(thread, priority)
             }
         }
     }
@@ -184,6 +208,81 @@ class SpatialAutocorrect(context: Context) {
             }
             fallback
         }
+    }
+
+    // --- Choosing the key for a tap (main thread) ---
+
+    /**
+     * Called when a finger comes down at ([x], [y]) on [hit], before any key is pressed. Returns the key that
+     * should be pressed: [hit] itself, or a neighbouring letter that explains the tap better given where the
+     * user's taps usually land and what they are likely to be typing.
+     */
+    fun resolveKey(keyboard: TextKeyboard, hit: TextKey?, x: Float, y: Float): TextKey? {
+        return guarded(hit) { resolveKeyUnguarded(keyboard, hit, x, y) }
+    }
+
+    private fun resolveKeyUnguarded(keyboard: TextKeyboard, hit: TextKey?, x: Float, y: Float): TextKey? {
+        if (hit == null || !prefs.spatial.adaptiveTargets.get()) return hit
+        val e = engine ?: return hit
+        if (!isUsable()) return hit
+        val data = hit.computedData
+        val hitChar = when {
+            data.code == KeyCode.SPACE -> ' '
+            data.type == KeyType.CHARACTER && data.code in 0x41..0xFFFF && Character.isLetter(data.code) ->
+                data.code.toChar().lowercaseChar()
+            else -> return hit
+        }
+        val keyLayout = layoutOf(keyboard) ?: return hit
+        if (hitChar != ' ' && keyLayout.indexOf(hitChar) < 0) return hit
+        val (typed, before) = wordInProgress(editorInstance.activeContent) ?: return hit
+        val resolved = e.resolveKey(keyLayout, x, y, hitChar, typed, before)
+        if (resolved == null || resolved == hitChar) return hit
+        val target = keyTyping(keyboard, resolved) ?: return hit
+        if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "tap on '$hitChar' given to '$resolved' after \"$typed\"")
+        return target
+    }
+
+    /**
+     * The letters of the word the cursor is at the end of, and the text in front of them. Null where the next key
+     * should not be second-guessed: with a selection, with the cursor inside a word, or in the middle of
+     * something that is not a word.
+     */
+    private fun wordInProgress(content: EditorContent): Pair<String, String>? {
+        val selection = content.selection
+        if (!selection.isValid || selection.isSelectionMode) return null
+        // With the cursor inside a word there is no telling what the next letter should be.
+        if (content.textAfterSelection.firstOrNull()?.isLetterOrDigit() == true) return null
+        val before = content.textBeforeSelection
+        var start = before.length
+        while (start > 0 && (before[start - 1].isLetter() || before[start - 1] == '\'' || before[start - 1] == '’')) start--
+        // Letters glued to a digit or to a symbol such as @ or / are a name, an address or a code, not a word.
+        val glue = before.getOrNull(start - 1)
+        if (glue != null && !glue.isWhitespace() && glue !in WORD_LEAD_INS) return null
+        return before.substring(start) to before.substring(0, start)
+    }
+
+    /** Refreshes [likelyKeys] for the text in [content], if the user wants likely letters shown. */
+    private fun publishLikelyKeys(e: SpatialEngine?, content: EditorContent) {
+        var chances: FloatArray? = null
+        if (e != null && prefs.spatial.showLikelyKeys.get() && prefs.spatial.adaptiveTargets.get() && isUsable()) {
+            val word = wordInProgress(content)
+            if (word != null) chances = e.nextKeyChances(word.first, word.second)
+        }
+        if (chances != null || _likelyKeys.value != null) _likelyKeys.value = chances
+    }
+
+    /** The visible key of [keyboard] that types the letter [char]. */
+    private fun keyTyping(keyboard: TextKeyboard, char: Char): TextKey? {
+        for (key in keyboard.keys()) {
+            if (!key.isVisible || !key.isEnabled) continue
+            val data = key.computedData
+            if (data.type == KeyType.CHARACTER && data.code in 0x41..0xFFFF &&
+                Character.toLowerCase(data.code) == char.code
+            ) {
+                return key
+            }
+        }
+        return null
     }
 
     // --- Tap bookkeeping (main thread) ---
@@ -313,6 +412,8 @@ class SpatialAutocorrect(context: Context) {
         val result = if (keys.size >= MIN_LETTER_KEYS) {
             val unitW = keys.map { it.right - it.left }.sorted()[keys.size / 2]
             val unitH = keys.map { it.bottom - it.top }.sorted()[keys.size / 2]
+            // The bottom row's touch area reaches below the keyboard; the bar itself is one row tall.
+            spaceBottom = minOf(spaceBottom, spaceTop + unitH)
             // Keys by row, left to right; wide keys (landscape) get their own statistics.
             val rows = keys.groupBy { Math.round(it.centerY / unitH) }.toSortedMap().values
                 .joinToString("|") { row -> row.sortedBy { it.centerX }.joinToString("") { it.char.toString() } }
@@ -336,17 +437,20 @@ class SpatialAutocorrect(context: Context) {
 
     private fun suggestUnguarded(content: EditorContent, maxCandidateCount: Int): List<SuggestionCandidate> {
         ensureLoaded()
-        val e = configured() ?: return emptyList()
-        if (!isUsable()) return emptyList()
+        val e = configured()
+        publishLikelyKeys(e, content)
+        if (e == null || !isUsable()) return emptyList()
         val word = content.composingText
         val textBefore = content.textBeforeSelection.dropLast(word.length)
         if (word.isEmpty()) {
+            // Right behind a correction, the first thing on offer is the word as it was typed.
+            val undo = listOfNotNull(revertCandidate(content))
             if (!prefs.spatial.nextWordPrediction.get() || textBefore.isBlank() || content.selection.isSelectionMode) {
-                return emptyList()
+                return undo
             }
-            if (!textBefore.last().isWhitespace()) return emptyList()
+            if (!textBefore.last().isWhitespace()) return undo
             val capitalise = prefs.correction.autoCapitalization.get() && e.isSentenceStart(textBefore)
-            return e.predictNext(textBefore, count = 3, capitalise = capitalise).map { text ->
+            return undo + e.predictNext(textBefore, count = 3, capitalise = capitalise).map { text ->
                 WordSuggestionCandidate(
                     text = text,
                     confidence = 0.5,
@@ -475,15 +579,33 @@ class SpatialAutocorrect(context: Context) {
         revertible?.cursor = cursor
     }
 
+    /** The typed word as a strip candidate, while the cursor still sits right behind its correction. */
+    private fun revertCandidate(content: EditorContent): SuggestionCandidate? {
+        val r = revertible ?: return null
+        val selection = content.selection
+        if (r.cursor < 0 || !selection.isValid || selection.isSelectionMode || selection.start != r.cursor) return null
+        return WordSuggestionCandidate(
+            text = r.typed,
+            confidence = 1.0,
+            isEligibleForUserRemoval = false,
+            sourceProvider = provider,
+            isRevert = true,
+        )
+    }
+
     /**
      * If the cursor still sits right behind an automatic correction, returns how to put the typed word back and
      * tells the engine not to make that correction again. Otherwise returns null and the backspace proceeds.
      */
-    fun takeRevert(content: EditorContent): Revert? {
-        return guarded(null) { takeRevertUnguarded(content) }
+    fun takeRevert(content: EditorContent, keep: Boolean = false): Revert? {
+        return guarded(null) { takeRevertUnguarded(content, keep) }
     }
 
-    private fun takeRevertUnguarded(content: EditorContent): Revert? {
+    /**
+     * @param keep True when the user asked for the typed word outright (from the strip) rather than backspacing:
+     *  the word is then kept for good straight away.
+     */
+    private fun takeRevertUnguarded(content: EditorContent, keep: Boolean): Revert? {
         val r = revertible ?: return null
         revertible = null
         val selection = content.selection
@@ -494,7 +616,7 @@ class SpatialAutocorrect(context: Context) {
         val tail = before.substring(at + r.committed.length)
         if (tail.isEmpty() || tail.length > MAX_REVERT_TAIL || tail.any { it.isLetterOrDigit() }) return null
         if (at > 0 && before[at - 1].isLetterOrDigit()) return null
-        engine?.revertLast()
+        if (keep) engine?.restoreAndKeep(r.typed) else engine?.revertLast()
         scheduleSave()
         return Revert(deleteCount = before.length - at, replacement = r.typed + tail)
     }
@@ -505,6 +627,7 @@ class SpatialAutocorrect(context: Context) {
     }
 
     private fun onCandidatePickedUnguarded(candidate: SuggestionCandidate, content: EditorContent) {
+        if (candidate is WordSuggestionCandidate && candidate.isRevert) return // handled by takeRevert
         revertible = null
         val e = configured()
         val word = content.composingText
@@ -567,10 +690,24 @@ class SpatialAutocorrect(context: Context) {
      * The fitted touch distributions for the layout last typed on (or the most used one), for the settings
      * screen: the layout's rows of letters, and per key its sample count and parameters.
      */
-    fun touchSnapshot(): Pair<List<String>, Map<Char, Pair<Float, TouchModel.KeyParams>>>? {
-        val (id, keys) = engine?.touchSnapshot(lastLayout?.profileId) ?: return null
-        return id.substringBefore('/').split('|') to keys
+    fun touchSnapshot(): TouchSnapshot? {
+        val e = engine ?: return null
+        val (id, keys) = e.touchSnapshot(lastLayout?.profileId) ?: return null
+        return TouchSnapshot(id.substringBefore('/').split('|'), keys, e.recentTaps(id))
     }
+
+    /**
+     * What has been learned about one layout, for display.
+     *
+     * @property rows The layout's rows of letters, top to bottom.
+     * @property keys Per key, how many taps were learned from and the fitted distribution.
+     * @property recent Per key, its latest taps as x and y offsets from the key centre in key sizes, alternating.
+     */
+    class TouchSnapshot(
+        val rows: List<String>,
+        val keys: Map<Char, Pair<Float, TouchModel.KeyParams>>,
+        val recent: Map<Char, FloatArray>,
+    )
 
     fun resetLearned(words: Boolean, touch: Boolean) {
         engine?.reset(words, touch)
@@ -581,7 +718,8 @@ class SpatialAutocorrect(context: Context) {
     fun onFinishInput() {
         resetTrace()
         revertible = null
-        engine?.flush()
+        _likelyKeys.value = null
+        engine?.endSession()
         saveNow()
     }
 
@@ -627,6 +765,9 @@ class SpatialAutocorrect(context: Context) {
         private const val SAVE_DELAY_MS = 20_000L
         private const val MAX_MAIN_THREAD_WAIT_MS = 40L
         private const val WARM_UP_ROUNDS = 6
+
+        /** Characters a word may directly follow and still be an ordinary word: opening quotes, brackets, dashes. */
+        private const val WORD_LEAD_INS = "([{\"“‘'-—–,.!?;:…*"
     }
 }
 

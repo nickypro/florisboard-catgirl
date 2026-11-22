@@ -690,6 +690,14 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
             key = "spatial__next_word_prediction",
             default = true,
         )
+        val adaptiveTargets = boolean(
+            key = "spatial__adaptive_targets",
+            default = true,
+        )
+        val showLikelyKeys = boolean(
+            key = "spatial__show_likely_keys",
+            default = false,
+        )
     }
 
     val smartbar = Smartbar()

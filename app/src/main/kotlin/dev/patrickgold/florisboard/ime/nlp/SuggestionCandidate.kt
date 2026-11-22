@@ -116,6 +116,11 @@ data class WordSuggestionCandidate(
      * quotation marks; picking it keeps the input exactly as typed.
      */
     val isVerbatim: Boolean = false,
+    /**
+     * True if this candidate is the word the user typed before the keyboard corrected it. Shown with an undo mark;
+     * picking it puts that word back and keeps it from being corrected again.
+     */
+    val isRevert: Boolean = false,
 ) : SuggestionCandidate {
     override val icon: ImageVector? = null
 }

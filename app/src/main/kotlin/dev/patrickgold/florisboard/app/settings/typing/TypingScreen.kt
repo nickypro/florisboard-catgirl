@@ -129,6 +129,18 @@ fun TypingScreen() = FlorisScreen {
                 enabledIf = { prefs.suggestion.enabled isEqualTo true },
             )
             SwitchPreference(
+                prefs.spatial.adaptiveTargets,
+                title = stringRes(R.string.pref__spatial__adaptive_targets__label),
+                summary = stringRes(R.string.pref__spatial__adaptive_targets__summary),
+                enabledIf = { prefs.suggestion.enabled isEqualTo true },
+            )
+            SwitchPreference(
+                prefs.spatial.showLikelyKeys,
+                title = stringRes(R.string.pref__spatial__show_likely_keys__label),
+                summary = stringRes(R.string.pref__spatial__show_likely_keys__summary),
+                enabledIf = { prefs.suggestion.enabled isEqualTo true && prefs.spatial.adaptiveTargets isEqualTo true },
+            )
+            SwitchPreference(
                 prefs.spatial.learnTouch,
                 title = stringRes(R.string.pref__spatial__learn_touch__label),
                 summary = stringRes(R.string.pref__spatial__learn_touch__summary),
@@ -171,8 +183,8 @@ fun TypingScreen() = FlorisScreen {
             ) {
                 Column {
                     val snapshot = remember(learnedVersion) { nlpManager.spatial.touchSnapshot() }
-                    if (snapshot != null && snapshot.second.isNotEmpty()) {
-                        TouchMap(rows = snapshot.first, keys = snapshot.second)
+                    if (snapshot != null && snapshot.keys.isNotEmpty()) {
+                        TouchMap(rows = snapshot.rows, keys = snapshot.keys, recent = snapshot.recent)
                         Text(
                             modifier = Modifier.padding(top = 8.dp, bottom = 12.dp),
                             text = stringRes(R.string.pref__spatial__learned_data__map_caption),
@@ -269,7 +281,11 @@ fun TypingScreen() = FlorisScreen {
  * user's taps tend to land (its centre) and how scattered they are (its size, one standard deviation).
  */
 @Composable
-private fun TouchMap(rows: List<String>, keys: Map<Char, Pair<Float, TouchModel.KeyParams>>) {
+private fun TouchMap(
+    rows: List<String>,
+    keys: Map<Char, Pair<Float, TouchModel.KeyParams>>,
+    recent: Map<Char, FloatArray>,
+) {
     val outline = MaterialTheme.colorScheme.outlineVariant
     val accent = MaterialTheme.colorScheme.primary
     val columns = rows.maxOf { it.length }.coerceAtLeast(1)
@@ -296,13 +312,28 @@ private fun TouchMap(rows: List<String>, keys: Map<Char, Pair<Float, TouchModel.
                 val cx = left + keyWidth * (0.5f + params.meanX)
                 val cy = top + keyHeight * (0.5f + params.meanY)
                 // Keys with only a few taps are drawn fainter: their fit still leans on the average.
-                val alpha = (0.15f + samples / 200f).coerceAtMost(0.55f)
+                val alpha = (0.08f + samples / 400f).coerceAtMost(0.28f)
                 drawOval(
                     color = accent.copy(alpha = alpha),
                     topLeft = Offset(cx - params.sdX * keyWidth, cy - params.sdY * keyHeight),
                     size = Size(2f * params.sdX * keyWidth, 2f * params.sdY * keyHeight),
                 )
-                drawCircle(color = accent, radius = 3f, center = Offset(cx, cy))
+            }
+        }
+        // The latest taps themselves, on top of everything: a tap may well lie on a neighbouring key.
+        for ((r, row) in rows.withIndex()) {
+            val inset = (columns - row.length) * keyWidth / 2f
+            for ((c, char) in row.withIndex()) {
+                val taps = recent[char] ?: continue
+                val centerX = inset + (c + 0.5f) * keyWidth
+                val centerY = (r + 0.5f) * keyHeight
+                for (i in 0 until taps.size / 2) {
+                    drawCircle(
+                        color = accent.copy(alpha = 0.75f),
+                        radius = 2.5f.dp.toPx() / 2f + 1f,
+                        center = Offset(centerX + taps[2 * i] * keyWidth, centerY + taps[2 * i + 1] * keyHeight),
+                    )
+                }
             }
         }
     }

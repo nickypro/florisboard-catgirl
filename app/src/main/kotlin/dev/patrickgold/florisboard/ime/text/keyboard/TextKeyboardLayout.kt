@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -43,6 +44,7 @@ import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -97,6 +99,7 @@ import org.florisboard.lib.snygg.ui.SnyggIcon
 import org.florisboard.lib.snygg.ui.SnyggText
 import org.florisboard.lib.snygg.ui.rememberSnyggThemeQuery
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 @SuppressLint("UnusedBoxWithConstraintsScope")
@@ -117,6 +120,10 @@ fun TextKeyboardLayout(
     val glideEnabled = glideEnabledInternal && evaluator.editorInfo.isRichInputEditor &&
         evaluator.state.keyVariation != KeyVariation.PASSWORD
     val glideShowTrail by prefs.glide.showTrail.observeAsState()
+    val nlpManager by context.nlpManager()
+    val showLikelyKeys by prefs.spatial.showLikelyKeys.observeAsState()
+    val likelyKeys by nlpManager.spatial.likelyKeys.collectAsState()
+    val likelyKeyColor = rememberSnyggThemeQuery(FlorisImeUi.Key.elementName).foreground(default = Color.White)
     val glideTrailStyle = rememberSnyggThemeQuery(FlorisImeUi.GlideTrail.elementName)
     val glideTrailColor = glideTrailStyle.foreground(default = Color.Green)
 
@@ -187,6 +194,24 @@ fun TextKeyboardLayout(
             }
             .drawWithContent {
                 drawContent()
+                val chances = likelyKeys
+                if (showLikelyKeys && chances != null && !isPreview && keyboard.mode == KeyboardMode.CHARACTERS) {
+                    // A glow on each letter in proportion to how likely it is to come next.
+                    for (key in keyboard.keys()) {
+                        val data = key.computedData
+                        if (data.type != KeyType.CHARACTER) continue
+                        val index = Character.toLowerCase(data.code) - 'a'.code
+                        if (index !in 0..25) continue
+                        val chance = chances[index]
+                        if (chance < 0.04f) continue
+                        drawRoundRect(
+                            color = likelyKeyColor.copy(alpha = 0.34f * (chance / 0.4f).coerceAtMost(1f).pow(0.7f)),
+                            topLeft = Offset(key.visibleBounds.left, key.visibleBounds.top),
+                            size = Size(key.visibleBounds.width, key.visibleBounds.height),
+                            cornerRadius = CornerRadius(8.dp.toPx()),
+                        )
+                    }
+                }
                 if (glideEnabled && glideShowTrail) {
                     val targetDist = 3.0f
                     val radius = 20.0f
@@ -549,12 +574,22 @@ private class TextKeyboardLayoutController(
         }
     }
 
-    private fun onTouchDownInternal(event: MotionEvent, pointer: TouchPointer) {
+    /**
+     * @param fresh True for a finger that has just touched the keyboard, false for one that slid from another key.
+     *  Only a fresh touch is weighed between the keys around it; a slide goes to the key under the finger.
+     */
+    private fun onTouchDownInternal(event: MotionEvent, pointer: TouchPointer, fresh: Boolean = true) {
         flogDebug(LogTopic.TEXT_KEYBOARD_VIEW) { "pointer=$pointer" }
 
         pointer.downX = event.getX(pointer.index)
         pointer.downY = event.getY(pointer.index)
-        val key = keyboard.getKeyForPos(pointer.downX, pointer.downY)
+        val hitKey = keyboard.getKeyForPos(pointer.downX, pointer.downY)
+        val key = if (fresh && nlpManager.usesSpatialAutocorrect()) {
+            nlpManager.spatial.resolveKey(keyboard, hitKey, pointer.downX, pointer.downY)
+        } else {
+            hitKey
+        }
+        pointer.isAdopted = key !== hitKey
         if (key != null && key.isEnabled) {
             key.computedDataOnDown = key.computedData
             pointer.pressedKeyInfo = inputEventDispatcher.sendDown(
@@ -627,16 +662,25 @@ private class TextKeyboardLayoutController(
                 val y = event.getY(pointer.index)
                 if (!popupUiController.propagateMotionEvent(activeKey, x, y)) {
                     onTouchCancelInternal(event, pointer)
-                    onTouchDownInternal(event, pointer)
+                    onTouchDownInternal(event, pointer, fresh = false)
                 }
             } else {
-                if ((event.getX(pointer.index) < activeKey.visibleBounds.left - 0.1f * activeKey.visibleBounds.width)
-                    || (event.getX(pointer.index) > activeKey.visibleBounds.right + 0.1f * activeKey.visibleBounds.width)
-                    || (event.getY(pointer.index) < activeKey.visibleBounds.top - 0.35f * activeKey.visibleBounds.height)
-                    || (event.getY(pointer.index) > activeKey.visibleBounds.bottom + 0.35f * activeKey.visibleBounds.height)
-                ) {
+                val x = event.getX(pointer.index)
+                val y = event.getY(pointer.index)
+                val left = if (pointer.isAdopted) {
+                    // The finger is on a neighbour of the key it was given to, so that key's outline says nothing
+                    // about whether it has moved away; how far it has travelled since it landed does.
+                    abs(x - pointer.downX) > 0.4f * activeKey.visibleBounds.width ||
+                        abs(y - pointer.downY) > 0.5f * activeKey.visibleBounds.height
+                } else {
+                    (x < activeKey.visibleBounds.left - 0.1f * activeKey.visibleBounds.width)
+                        || (x > activeKey.visibleBounds.right + 0.1f * activeKey.visibleBounds.width)
+                        || (y < activeKey.visibleBounds.top - 0.35f * activeKey.visibleBounds.height)
+                        || (y > activeKey.visibleBounds.bottom + 0.35f * activeKey.visibleBounds.height)
+                }
+                if (left) {
                     onTouchCancelInternal(event, pointer)
-                    onTouchDownInternal(event, pointer)
+                    onTouchDownInternal(event, pointer, fresh = false)
                 }
             }
         }
@@ -997,10 +1041,14 @@ private class TextKeyboardLayoutController(
         var downX: Float = 0f
         var downY: Float = 0f
 
+        /** True if the active key was chosen for this touch although the finger landed on a neighbouring key. */
+        var isAdopted: Boolean = false
+
         override fun reset() {
             super.reset()
             initialKey = null
             activeKey = null
+            isAdopted = false
             hasTriggeredGestureMove = false
             hasTriggeredLongPress = false
             hasTriggeredMassSelection = false

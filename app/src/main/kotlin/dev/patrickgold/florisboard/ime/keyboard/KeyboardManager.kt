@@ -291,6 +291,16 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
         scope.launch {
             candidate.sourceProvider?.notifySuggestionAccepted(subtypeManager.activeSubtype, candidate)
         }
+        if (candidate is WordSuggestionCandidate && candidate.isRevert) {
+            // "Put my word back": swap the correction for what was typed, and keep that word from now on.
+            val revert = nlpManager.spatial.takeRevert(editorInstance.activeContent, keep = true)
+            if (revert != null && editorInstance.replaceBeforeCursor(revert.deleteCount, revert.replacement)) {
+                resetSuggestions(editorInstance.activeContent)
+            } else {
+                nlpManager.clearSuggestions()
+            }
+            return
+        }
         if (candidate is WordSuggestionCandidate && nlpManager.usesSpatialAutocorrect()) {
             nlpManager.spatial.onCandidatePicked(candidate, editorInstance.activeContent)
         }
