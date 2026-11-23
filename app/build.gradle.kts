@@ -116,6 +116,7 @@ android {
             resValue("mipmap", "floris_app_icon", "@mipmap/ic_app_icon_debug")
             resValue("mipmap", "floris_app_icon_round", "@mipmap/ic_app_icon_debug_round")
             resValue("drawable", "floris_app_icon_foreground", "@drawable/ic_app_icon_debug_foreground")
+            resValue("color", "floris_app_icon_background", "@color/ic_app_icon_background")
             resValue("string", "floris_app_name", "FlorisBoard Debug")
         }
 
@@ -130,6 +131,7 @@ android {
             resValue("mipmap", "floris_app_icon", "@mipmap/ic_app_icon_beta")
             resValue("mipmap", "floris_app_icon_round", "@mipmap/ic_app_icon_beta_round")
             resValue("drawable", "floris_app_icon_foreground", "@drawable/ic_app_icon_beta_foreground")
+            resValue("color", "floris_app_icon_background", "@color/ic_app_icon_background")
             resValue("string", "floris_app_name", "FlorisBoard Beta")
         }
 
@@ -143,6 +145,7 @@ android {
             resValue("mipmap", "floris_app_icon", "@mipmap/ic_app_icon_stable")
             resValue("mipmap", "floris_app_icon_round", "@mipmap/ic_app_icon_stable_round")
             resValue("drawable", "floris_app_icon_foreground", "@drawable/ic_app_icon_stable_foreground")
+            resValue("color", "floris_app_icon_background", "@color/ic_app_icon_background")
             resValue("string", "floris_app_name", "@string/app_name")
         }
 
@@ -160,7 +163,12 @@ android {
             versionNameSuffix = "-spatial+${getGitCommitHash(short = true).get()}"
             matchingFallbacks += listOf("release")
 
-            resValue("string", "floris_app_name", "FlorisBoard Spatial")
+            // Its own name and an orange icon, so the two are easy to tell apart on the home screen.
+            resValue("mipmap", "floris_app_icon", "@mipmap/ic_app_icon_spatial")
+            resValue("mipmap", "floris_app_icon_round", "@mipmap/ic_app_icon_spatial_round")
+            resValue("drawable", "floris_app_icon_foreground", "@drawable/ic_app_icon_spatial_foreground")
+            resValue("color", "floris_app_icon_background", "#F8841A")
+            resValue("string", "floris_app_name", "FlorisBoard Catgirl Edition")
         }
     }
 
