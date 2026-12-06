@@ -13,8 +13,8 @@
     {"code": 93, "label": "]"},
     {"code": 60, "label": "<"},
     {"code": 62, "label": ">"},
-    {"code": 123, "label": "{"},
-    {"code": 125, "label": "}"}
+    {"code": 94, "label": "^"},
+    {"code": 47, "label": "/"}
   ],
   [
     { "code":   64, "label": "@" },
@@ -74,8 +74,7 @@
           { "code":  123, "label": "}" }
         ]
       } }
-    },
-    { "code":   47, "label": "/" }
+    }
   ],
   [
     { "code":   42, "label": "*", "popup": {

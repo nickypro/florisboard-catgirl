@@ -62,14 +62,17 @@ data class Subtype(
          */
         val DEFAULT = Subtype(
             id = -1,
-            primaryLocale = FlorisLocale.from("en", "US"),
+            primaryLocale = FlorisLocale.from("en", "UK"),
             secondaryLocales = emptyList(),
             nlpProviders = SubtypeNlpProviderMap(),
             composer = extCoreComposer("appender"),
-            currencySet = extCoreCurrencySet("dollar"),
+            currencySet = extCoreCurrencySet("euro"),
             punctuationRule = extCorePunctuationRule("default"),
             popupMapping = extCorePopupMapping("en"),
-            layoutMap = SubtypeLayoutMap(characters = extCoreLayout("qwerty")),
+            layoutMap = SubtypeLayoutMap(
+                characters = extCoreLayout("qwerty"),
+                symbols = extCoreLayout("western_additional_symbols"),
+            ),
         )
     }
 

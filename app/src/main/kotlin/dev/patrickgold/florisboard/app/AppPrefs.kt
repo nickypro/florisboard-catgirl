@@ -166,7 +166,7 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
     inner class Correction {
         val autoCapitalization = boolean(
             key = "correction__auto_capitalization",
-            default = true,
+            default = false,
         )
         val autoSpacePunctuation = boolean(
             key = "correction__auto_space_punctuation",
@@ -174,7 +174,7 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
         )
         val doubleSpacePeriod = boolean(
             key = "correction__double_space_period",
-            default = true,
+            default = false,
         )
         val rememberCapsLockState = boolean(
             key = "correction__remember_caps_lock_state",
@@ -412,7 +412,7 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
 
         val hapticEnabled = boolean(
             key = "input_feedback__haptic_enabled",
-            default = true,
+            default = false,
         )
         val hapticActivationMode = enum(
             key = "input_feedback__haptic_activation_mode",
@@ -484,7 +484,7 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
     inner class Keyboard {
         val numberRow = boolean(
             key = "keyboard__number_row",
-            default = false,
+            default = true,
         )
         val hintedNumberRowEnabled = boolean(
             key = "keyboard__hinted_number_row_enabled",
@@ -544,7 +544,7 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
         )
         val heightFactorPortrait = int(
             key = "keyboard__height_factor_portrait",
-            default = 100,
+            default = 90,
         )
         val heightFactorLandscape = int(
             key = "keyboard__height_factor_landscape",
@@ -572,11 +572,11 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
         )
         val mergeHintPopupsEnabled = boolean(
             key = "keyboard__merge_hint_popups_enabled",
-            default = false,
+            default = true,
         )
         val longPressDelay = int(
             key = "keyboard__long_press_delay",
-            default = 300,
+            default = 140,
         )
         val spaceBarSwitchesToCharacters = boolean(
             key = "keyboard__space_bar_switches_to_characters",
@@ -729,7 +729,7 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
         )
         val sharedActionsExpanded = boolean(
             key = "smartbar__shared_actions_expanded",
-            default = false,
+            default = true,
         )
         @Deprecated("Always enabled due to UX issues")
         val sharedActionsAutoExpandCollapse = boolean(
@@ -738,7 +738,7 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
         )
         val sharedActionsExpandWithAnimation = boolean(
             key = "smartbar__shared_actions_expand_with_animation",
-            default = true,
+            default = false,
         )
         val extendedActionsExpanded = boolean(
             key = "smartbar__extended_actions_expanded",
@@ -799,7 +799,7 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
     inner class Theme {
         val mode = enum(
             key = "theme__mode",
-            default = ThemeMode.FOLLOW_SYSTEM,
+            default = ThemeMode.ALWAYS_NIGHT,
         )
         val dayThemeId = custom(
             key = "theme__day_theme_id",
@@ -808,15 +808,12 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
         )
         val nightThemeId = custom(
             key = "theme__night_theme_id",
-            default = extCoreTheme("floris_night"),
+            default = ExtensionComponentName("org.florisboard.themes.my", "floris_pure_night_my"),
             serializer = ExtensionComponentName.Serializer,
         )
         val accentColor = custom(
             key = "theme__accent_color",
-            default = when (AndroidVersion.ATLEAST_API31_S) {
-                true -> Color.Unspecified
-                false -> DEFAULT_GREEN
-            },
+            default = Color(0xFFFF9800),
             serializer = ColorPreferenceSerializer,
         )
         val sunriseTime = localTime(
