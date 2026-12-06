@@ -17,6 +17,32 @@
 package dev.patrickgold.florisboard.ime.media
 
 import android.annotation.SuppressLint
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.material.icons.outlined.EmojiEmotions
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import kotlinx.coroutines.launch
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.patrickgold.florisboard.R
+import dev.patrickgold.florisboard.app.FlorisPreferenceStore
+import dev.patrickgold.florisboard.ime.media.emoticon.EmoticonPaletteView
+import dev.patrickgold.jetpref.datastore.model.observeAsState
+import org.florisboard.lib.compose.stringRes
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -69,6 +95,11 @@ fun MediaInputLayout(
     val context = LocalContext.current
     val keyboardManager by context.keyboardManager()
 
+    val prefs by FlorisPreferenceStore
+    val showEmoticons by prefs.emoji.mediaShowEmoticons.observeAsState()
+    val palette = rememberMediaPalette()
+    val scope = rememberCoroutineScope()
+
     var emojiLayoutDataMap by remember { mutableStateOf(EmojiData.Fallback) }
     LaunchedEffect(Unit) {
         emojiLayoutDataMap = EmojiData.get(context, "ime/media/emoji/root.txt")
@@ -81,15 +112,20 @@ fun MediaInputLayout(
                 .fillMaxWidth()
                 .height(FlorisImeSizing.imeUiHeight()),
         ) {
-            EmojiPaletteView(
-                modifier = Modifier.weight(1f),
-                fullEmojiMappings = emojiLayoutDataMap,
-            )
+            if (showEmoticons) {
+                EmoticonPaletteView(modifier = Modifier.weight(1f))
+            } else {
+                EmojiPaletteView(
+                    modifier = Modifier.weight(1f),
+                    fullEmojiMappings = emojiLayoutDataMap,
+                )
+            }
             SnyggRow(
                 elementName = FlorisImeUi.MediaBottomRow.elementName,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(FlorisImeSizing.keyboardRowBaseHeight * 0.8f),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 KeyboardLikeButton(
                     elementName = FlorisImeUi.MediaBottomRowButton.elementName,
@@ -100,6 +136,34 @@ fun MediaInputLayout(
                     Text(
                         text = "ABC",
                         fontWeight = FontWeight.Bold,
+                    )
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                MediaPageToggle(
+                    selected = !showEmoticons,
+                    palette = palette,
+                    contentDescription = stringRes(R.string.media__tab__emojis),
+                    onClick = { scope.launch { prefs.emoji.mediaShowEmoticons.set(false) } },
+                ) { color ->
+                    Icon(
+                        modifier = Modifier.size(22.dp),
+                        imageVector = Icons.Outlined.EmojiEmotions,
+                        contentDescription = null,
+                        tint = color,
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                MediaPageToggle(
+                    selected = showEmoticons,
+                    palette = palette,
+                    contentDescription = stringRes(R.string.media__tab__emoticons),
+                    onClick = { scope.launch { prefs.emoji.mediaShowEmoticons.set(true) } },
+                ) { color ->
+                    BasicText(
+                        text = "=^ω^=",
+                        style = TextStyle(color = color, fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
                 Spacer(modifier = Modifier.weight(1f))
@@ -161,5 +225,41 @@ internal fun KeyboardLikeButton(
         contentAlignment = Alignment.Center,
     ) {
         content()
+    }
+}
+
+/** One of the two pills in the middle of the bottom row that switch between the emoji and emoticon pages. */
+@Composable
+private fun MediaPageToggle(
+    selected: Boolean,
+    palette: MediaPalette,
+    contentDescription: String,
+    onClick: () -> Unit,
+    content: @Composable (Color) -> Unit,
+) {
+    val inputFeedbackController = LocalInputFeedbackController.current
+    val currentOnClick by rememberUpdatedState(onClick)
+    val description = contentDescription
+    val isSelected = selected
+    Box(
+        modifier = Modifier
+            .height(34.dp)
+            .width(68.dp)
+            .clip(RoundedCornerShape(percent = 50))
+            .background(if (selected) palette.selectedFill(CatgirlOrange) else Color.Transparent)
+            .semantics {
+                this.contentDescription = description
+                this.selected = isSelected
+                role = Role.Tab
+            }
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = { inputFeedbackController.keyPress(TextKeyData.UNSPECIFIED) },
+                    onTap = { currentOnClick() },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        content(if (selected) palette.onSelectedFill() else palette.foreground)
     }
 }

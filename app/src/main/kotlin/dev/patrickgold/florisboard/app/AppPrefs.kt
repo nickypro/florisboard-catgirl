@@ -285,6 +285,14 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
             key = "emoji__suggestion_candidate_max_count",
             default = 5,
         )
+        val emoticonHistory = string(
+            key = "emoji__emoticon_history",
+            default = "",
+        )
+        val mediaShowEmoticons = boolean(
+            key = "emoji__media_show_emoticons",
+            default = false,
+        )
     }
 
     val gestures = Gestures()

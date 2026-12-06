@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.EmojiPeople
 import androidx.compose.material.icons.filled.EmojiSymbols
 import androidx.compose.material.icons.filled.EmojiTransportation
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import dev.patrickgold.florisboard.R
 
@@ -54,6 +55,22 @@ enum class EmojiCategory(val id: String) {
             OBJECTS -> Icons.Default.EmojiObjects
             SYMBOLS -> Icons.Default.EmojiSymbols
             FLAGS -> Icons.Default.EmojiFlags
+        }
+    }
+
+    /** The category's accent, as a pastel (see [dev.patrickgold.florisboard.ime.media.MediaPalette]). */
+    fun color(): Color {
+        return when (this) {
+            RECENTLY_USED -> Color(0xFFC3CAD9)
+            SMILEYS_EMOTION -> Color(0xFFFFD45C)
+            PEOPLE_BODY -> Color(0xFFFFA463)
+            ANIMALS_NATURE -> Color(0xFF7EDDA8)
+            FOOD_DRINK -> Color(0xFFFF8466)
+            TRAVEL_PLACES -> Color(0xFF82B4FF)
+            ACTIVITIES -> Color(0xFFA99BFF)
+            OBJECTS -> Color(0xFF7EE3F0)
+            SYMBOLS -> Color(0xFFFF9BD2)
+            FLAGS -> Color(0xFFC6E86E)
         }
     }
 }

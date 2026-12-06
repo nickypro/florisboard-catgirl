@@ -47,6 +47,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.TabRowDefaults
@@ -88,6 +89,7 @@ import dev.patrickgold.florisboard.app.FlorisPreferenceStore
 import dev.patrickgold.florisboard.editorInstance
 import dev.patrickgold.florisboard.ime.input.LocalInputFeedbackController
 import dev.patrickgold.florisboard.ime.keyboard.FlorisImeSizing
+import dev.patrickgold.florisboard.ime.media.rememberMediaPalette
 import dev.patrickgold.florisboard.ime.text.keyboard.TextKeyData
 import dev.patrickgold.florisboard.ime.theme.FlorisImeUi
 import dev.patrickgold.florisboard.keyboardManager
@@ -99,7 +101,6 @@ import org.florisboard.lib.android.systemService
 import org.florisboard.lib.compose.florisScrollbar
 import org.florisboard.lib.compose.header
 import org.florisboard.lib.compose.stringRes
-import org.florisboard.lib.snygg.SnyggSelector
 import org.florisboard.lib.snygg.ui.SnyggBox
 import org.florisboard.lib.snygg.ui.SnyggIcon
 import org.florisboard.lib.snygg.ui.SnyggRow
@@ -237,23 +238,19 @@ fun EmojiPaletteView(
     ) {
         val inputFeedbackController = LocalInputFeedbackController.current
         val selectedTabIndex = categoryToPageNumber(activeCategory)
-        val style = rememberSnyggThemeQuery(FlorisImeUi.MediaEmojiTab.elementName)
+        val palette = rememberMediaPalette()
         TabRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(FlorisImeSizing.smartbarHeight),
             selectedTabIndex = selectedTabIndex,
             containerColor = Color.Transparent,
-            contentColor = style.foreground(),
+            contentColor = palette.accent(activeCategory.color()),
             indicator = { tabPositions ->
-                val style = rememberSnyggThemeQuery(
-                    elementName = FlorisImeUi.MediaEmojiTab.elementName,
-                    selector = SnyggSelector.FOCUS,
-                )
                 TabRowDefaults.PrimaryIndicator(
                     Modifier.tabIndicatorOffset(tabPositions[selectedTabIndex]),
                     height = 4.dp,
-                    color = style.foreground(),
+                    color = palette.accent(activeCategory.color()),
                 )
             },
         ) {
@@ -261,18 +258,21 @@ fun EmojiPaletteView(
                 if (category == EmojiCategory.RECENTLY_USED && !emojiHistoryEnabled) {
                     continue
                 }
+                val accent = palette.accent(category.color())
                 Tab(
                     onClick = {
                         inputFeedbackController.keyPress(TextKeyData.UNSPECIFIED)
                         onCategoryChange(category)
                     },
                     selected = activeCategory == category,
-                    icon = { SnyggIcon(
-                        elementName = FlorisImeUi.MediaEmojiTab.elementName,
-                        selector = if (activeCategory == category) SnyggSelector.FOCUS else SnyggSelector.NONE,
-                        modifier = Modifier.size(ButtonDefaults.IconSize),
-                        imageVector = category.icon(),
-                    ) },
+                    icon = {
+                        Icon(
+                            modifier = Modifier.size(ButtonDefaults.IconSize),
+                            imageVector = category.icon(),
+                            contentDescription = null,
+                            tint = if (activeCategory == category) accent else accent.copy(alpha = 0.55f),
+                        )
+                    },
                 )
             }
         }
